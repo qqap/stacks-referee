@@ -5,6 +5,7 @@ import {
   Bot,
   Command,
   Compass,
+  FileText,
   Flame,
   GitCompare,
   Plus,
@@ -14,7 +15,8 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { IngestAndSettingsModal } from './components/IngestAndSettingsModal';
-import { BootstrapData } from './types';
+import { CitationPreviewRequest, PaperPdfPreviewDrawer } from './components/PaperPdfPreviewDrawer';
+import { BootstrapData, WorkRow } from './types';
 import { HypothesesWorkspace } from './views/HypothesesWorkspace';
 import { ICLRStudioWorkspace } from './views/ICLRStudioWorkspace';
 import { LibraryWorkspace } from './views/LibraryWorkspace';
@@ -40,6 +42,31 @@ export function App() {
   const [ingestTab, setIngestTab] = useState<'arxiv' | 'pdf' | 'openalex' | 'bibtex' | 'settings'>('arxiv');
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
+  const [cmdWorks, setCmdWorks] = useState<WorkRow[]>([]);
+  const [pdfPreview, setPdfPreview] = useState<CitationPreviewRequest | null>(null);
+
+  // Ctrl K universal object finder: Works are searched server-side (debounced)
+  useEffect(() => {
+    if (!cmdOpen || cmdQuery.trim().length < 2) {
+      setCmdWorks([]);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      api
+        .searchWorks({ q: cmdQuery.trim() })
+        .then((res: any) => {
+          if (!cancelled) setCmdWorks((res?.items || []).slice(0, 6));
+        })
+        .catch(() => {
+          if (!cancelled) setCmdWorks([]);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [cmdQuery, cmdOpen]);
 
   const loadBootstrap = async () => {
     try {
@@ -249,64 +276,102 @@ export function App() {
         onIngested={loadBootstrap}
       />
 
-      {/* ================= CMD+K QUICK JUMP PALETTE ================= */}
+      {/* ================= CMD+K UNIVERSAL OBJECT FINDER (Thinkers · Works · Schools) ================= */}
       {cmdOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-start justify-center pt-20 p-4" onClick={() => setCmdOpen(false)}>
-          <div className="bg-[#12161f] border border-[#2d364d] rounded-xl w-full max-w-lg overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-[#202736]">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start justify-center pt-20 p-4" onClick={() => setCmdOpen(false)}>
+          <div className="surface-glass border rounded-xl w-full max-w-xl overflow-hidden animate-drawer-in" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-white/10">
               <Command className="w-4 h-4 text-[#5aa0ff]" />
               <input
                 autoFocus
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
-                placeholder="Jump to researcher universe, profile, Referee, or workspace…"
-                className="flex-1 bg-transparent text-[13px] text-white focus:outline-none"
+                placeholder="Find a researcher, paper, or school of thought…"
+                className="flex-1 bg-transparent text-[13px] text-white focus:outline-none placeholder:text-[#6f7a90]"
               />
               <button onClick={() => setCmdOpen(false)} className="text-[#7c8599] hover:text-white"><X className="w-4 h-4" /></button>
             </div>
-            <div className="max-h-80 overflow-y-auto divide-y divide-[#1a202d] p-2 space-y-1">
-              {bootstrap.thinkers
-                .filter((t) => !cmdQuery || t.name.toLowerCase().includes(cmdQuery.toLowerCase()))
-                .slice(0, 10)
-                .map((t) => (
-                  <div key={t.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-[#192030] text-[12px]">
-                    <span className="text-[#eef1f7] font-medium">{t.name}</span>
-                    <div className="flex items-center gap-1.5 text-[11px]">
-                      <button
-                        onClick={() => {
-                          openUniverseFor(t.id, null);
-                          setCmdOpen(false);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#1b2740] text-[#8cc0ff] hover:text-white"
-                      >
-                        Universe
-                      </button>
-                      <button
-                        onClick={() => {
-                          setProfileThinkerId(t.id);
-                          setActiveTab('library');
-                          setCmdOpen(false);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#1c2130] text-[#cfd5e2] hover:text-white"
-                      >
-                        Profile
-                      </button>
-                      <button
-                        onClick={() => {
-                          openRefereeFor(t.id);
-                          setCmdOpen(false);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#221d38] text-[#c084fc] hover:text-white"
-                      >
-                        Referee
-                      </button>
-                    </div>
-                  </div>
-                ))}
+            <div className="max-h-[60vh] overflow-y-auto p-2 space-y-3">
+              {(() => {
+                const q = cmdQuery.trim().toLowerCase();
+                const thinkers = bootstrap.thinkers
+                  .filter((t) => !q || t.name.toLowerCase().includes(q))
+                  .slice(0, q ? 6 : 8);
+                const schools = (bootstrap.schools || [])
+                  .filter((s: any) => q && String(s.name || '').toLowerCase().includes(q))
+                  .slice(0, 5);
+                const actionBtn = 'px-2 py-0.5 rounded text-[11px] transition-colors';
+                return (
+                  <>
+                    {thinkers.length > 0 && (
+                      <div>
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Researchers</div>
+                        {thinkers.map((t) => (
+                          <div key={`t-${t.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
+                            <span className="text-[#eef1f7] font-medium truncate">{t.name}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button onClick={() => { openUniverseFor(t.id, null); setCmdOpen(false); }} className={`${actionBtn} bg-[#1b2740] text-[#8cc0ff] hover:text-white`}>Universe</button>
+                              <button onClick={() => { setProfileThinkerId(t.id); setActiveTab('library'); setCmdOpen(false); }} className={`${actionBtn} bg-[#1c2130] text-[#cfd5e2] hover:text-white`}>Profile</button>
+                              <button onClick={() => { openRefereeFor(t.id); setCmdOpen(false); }} className={`${actionBtn} bg-[#221d38] text-[#c084fc] hover:text-white`}>Referee</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {cmdWorks.length > 0 && (
+                      <div>
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Papers</div>
+                        {cmdWorks.map((w) => (
+                          <div key={`w-${w.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
+                            <div className="min-w-0">
+                              <div className="text-[#eef1f7] font-medium truncate">{w.title}</div>
+                              <div className="text-[10.5px] text-[#7c88a1] truncate">{w.authors_display} · {w.year}{w.venue ? ` · ${w.venue}` : ''}</div>
+                            </div>
+                            <button
+                              onClick={() => {
+                                setPdfPreview({
+                                  kind: 'paper',
+                                  value: w.bib_key || w.title,
+                                  title: w.title,
+                                  paper: { work_id: w.id, bib_key: w.bib_key, arxiv_id: w.arxiv_id, title: w.title, year: w.year, venue: w.venue },
+                                });
+                                setCmdOpen(false);
+                              }}
+                              className={`${actionBtn} shrink-0 inline-flex items-center gap-1 bg-[#182338] border border-[#2d4470] text-[#93c5fd] hover:text-white`}
+                            >
+                              <FileText className="w-3 h-3" /> PDF
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {schools.length > 0 && (
+                      <div>
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Schools of thought</div>
+                        {schools.map((s: any) => (
+                          <div key={`s-${s.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
+                            <span className="text-[#eef1f7] font-medium truncate">{s.name}</span>
+                            <button onClick={() => { setActiveTab('referee'); setCmdOpen(false); }} className={`${actionBtn} shrink-0 bg-[#221d38] text-[#c084fc] hover:text-white`}>Open in Referee</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {q && thinkers.length === 0 && cmdWorks.length === 0 && schools.length === 0 && (
+                      <div className="px-3 py-6 text-center text-[12px] text-[#7c88a1]">No researchers, papers, or schools match “{cmdQuery}”.</div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
       )}
+
+      {/* Z4 PDF preview opened from the Ctrl K finder */}
+      <PaperPdfPreviewDrawer request={pdfPreview} onClose={() => setPdfPreview(null)} />
     </div>
   );
 }
