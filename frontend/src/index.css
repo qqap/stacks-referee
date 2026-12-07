@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  * {
+    border-color: #272d3b;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: #0f1116;
+    color: #eef1f6;
+    font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 13.5px;
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .font-serif-title {
+    font-family: Georgia, 'Times New Roman', serif;
+    letter-spacing: -0.01em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #0f1116;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c3344;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #424d66;
+}
+
+/* Engagement Depth Cobalt Ramp (faithful to Morozov's Stacks & Referee) */
+.depth-central {
+  background: rgba(79, 149, 255, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+.depth-substantive {
+  background: rgba(61, 114, 199, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  color: #82b1f5;
+}
+.depth-supporting {
+  background: rgba(56, 85, 135, 0.2);
+  border: 1px solid rgba(100, 130, 180, 0.42);
+  color: #a3bae0;
+}
+.depth-passing {
+  background: rgba(45, 61, 90, 0.28);
+  border: 1px solid rgba(90, 108, 140, 0.4);
+  color: #96a4bd;
+}
+.depth-undetermined {
+  background: rgba(38, 43, 54, 0.35);
+  border: 1px solid rgba(85, 96, 118, 0.4);
+  color: #8c96ab;
+}

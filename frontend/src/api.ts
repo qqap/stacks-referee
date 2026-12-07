@@ -1,0 +1,253 @@
+const BASE =
+  typeof window !== 'undefined' && window.location.pathname.startsWith('/archive/research')
+    ? '/archive/research'
+    : typeof window !== 'undefined' && window.location.pathname.startsWith('/research')
+    ? '/research'
+    : '';
+
+async function req<T = any>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${url}`, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+    ...options,
+  });
+  if (res.status === 401) {
+    throw new Error('Cloudflare Access session expired — reload to sign in.');
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      msg = data.detail || data.error || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export const api = {
+  bootstrap: () => req('/api/bootstrap'),
+
+  searchWorks: (params: Record<string, any>) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) {
+        sp.set(k, String(v));
+      }
+    });
+    return req(`/api/works?${sp.toString()}`);
+  },
+  getWork: (id: number) => req(`/api/works/${id}`),
+  toggleStar: (id: number) => req(`/api/works/${id}/star`, { method: 'POST' }),
+
+  getThinkerProfile: (id: number) => req(`/api/thinkers/${id}/profile`),
+
+  getUniverse: (thinkerId: number, params: Record<string, any> = {}) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        sp.set(k, String(v));
+      }
+    });
+    return req(`/api/universe/${thinkerId}?${sp.toString()}`);
+  },
+
+  getSharedUniverse: (aId: number, bId: number, params: Record<string, any> = {}) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        sp.set(k, String(v));
+      }
+    });
+    return req(`/api/universe/${aId}/shared/${bId}?${sp.toString()}`);
+  },
+
+  getLedger: (sourceId: number, targetId?: number | null, targetAuthorName?: string) => {
+    const sp = new URLSearchParams();
+    if (targetId) sp.set('target_thinker_id', String(targetId));
+    if (targetAuthorName) sp.set('target_author_name', targetAuthorName);
+    return req(`/api/ledger/${sourceId}?${sp.toString()}`);
+  },
+
+  explainEvent: (eventId: number) => req(`/api/events/${eventId}/explain`, { method: 'POST' }),
+
+  generateMemo: (body: {
+    kind: string;
+    source_thinker_id: number;
+    target_thinker_id?: number | null;
+    title?: string;
+    focus_prompt?: string;
+  }) => req('/api/memos', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Cohorts
+  createCohort: (body: any) => req('/api/cohorts', { method: 'POST', body: JSON.stringify(body) }),
+  patchCohortMember: (cohortId: number, memberId: number, patch: any) =>
+    req(`/api/cohorts/${cohortId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  runCohortDossier: (cohortId: number, memberId: number) =>
+    req(`/api/cohorts/${cohortId}/members/${memberId}/dossier`, { method: 'POST' }),
+
+  // Bundles
+  listBundles: () => req('/api/bundles'),
+  createBundle: (body: { name: string; color?: string; description?: string; work_ids?: number[] }) =>
+    req('/api/bundles', { method: 'POST', body: JSON.stringify(body) }),
+  addBundleItem: (bundleId: number, workId: number, sectionGroup = '1. Core Papers', note = '') =>
+    req(`/api/bundles/${bundleId}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ work_id: workId, section_group: sectionGroup, note }),
+    }),
+  removeBundleItem: (bundleId: number, itemId: number) =>
+    req(`/api/bundles/${bundleId}/items/${itemId}`, { method: 'DELETE' }),
+  exportBundle: (bundleId: number) => req(`/api/bundles/${bundleId}/export`),
+
+  // Referee
+  getRefereeHub: (thinkerId: number) => req(`/api/referee/thinkers/${thinkerId}`),
+  crossAnalysis: (body: any) => req('/api/referee/cross-analysis', { method: 'POST', body: JSON.stringify(body) }),
+  researchTriage: (body: { research_question: string; work_ids: number[]; bundle_id?: number | null }) =>
+    req('/api/referee/triage', { method: 'POST', body: JSON.stringify(body) }),
+  verificationAudit: () => req('/api/referee/verification'),
+  toggleWatch: (thinkerId: number) => req(`/api/referee/thinkers/${thinkerId}/watch`, { method: 'POST' }),
+
+  // Hypotheses & Claim Re-Reader
+  listHypotheses: () => req('/api/hypotheses'),
+  createHypothesis: (body: any) => req('/api/hypotheses', { method: 'POST', body: JSON.stringify(body) }),
+  updateHypothesis: (id: number, body: any) => req(`/api/hypotheses/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteHypothesis: (id: number) => req(`/api/hypotheses/${id}`, { method: 'DELETE' }),
+  stressTestHypothesis: (id: number) => req(`/api/hypotheses/${id}/stress-test`, { method: 'POST' }),
+  verifyClaim: (passage: string, thinkerId?: number | null, workId?: number | null) =>
+    req('/api/claims/verify', {
+      method: 'POST',
+      body: JSON.stringify({ passage, thinker_id: thinkerId ?? null, work_id: workId ?? null }),
+    }),
+
+  // ICLR Oral Studio
+  getDraft: (id: number) => req(`/api/iclr/drafts/${id}`),
+  updateDraft: (id: number, body: any) => req(`/api/iclr/drafts/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  addClaim: (draftId: number, body: any) => req(`/api/iclr/drafts/${draftId}/claims`, { method: 'POST', body: JSON.stringify(body) }),
+  patchClaim: (claimId: number, body: any) => req(`/api/iclr/claims/${claimId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteClaim: (claimId: number) => req(`/api/iclr/claims/${claimId}`, { method: 'DELETE' }),
+  runAdversarialReview: (draftId: number) => req(`/api/iclr/drafts/${draftId}/adversarial-review`, { method: 'POST' }),
+  patchReview: (reviewId: number, body: any) => req(`/api/iclr/reviews/${reviewId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  exportDraft: (draftId: number) => req(`/api/iclr/drafts/${draftId}/export`),
+
+  // Ingestion & Settings
+  ingestArxiv: (arxivIdOrUrl: string, downloadPdf = true) =>
+    req('/api/ingest/arxiv', {
+      method: 'POST',
+      body: JSON.stringify({ arxiv_id_or_url: arxivIdOrUrl, download_pdf: downloadPdf }),
+    }),
+  ingestBibtex: (bibtex: string) => req('/api/ingest/bibtex', { method: 'POST', body: JSON.stringify({ bibtex }) }),
+  harvestOpenAlex: (body: { query: string; entity_type: string; thinker_id?: number | null; max_works?: number; harvest_citations?: boolean }) =>
+    req('/api/ingest/openalex', { method: 'POST', body: JSON.stringify(body) }),
+  ingestPdf: async (file: File, meta: { title?: string; authors?: string; year?: string; venue?: string }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (meta.title) fd.append('title', meta.title);
+    if (meta.authors) fd.append('authors', meta.authors);
+    if (meta.year) fd.append('year', meta.year);
+    if (meta.venue) fd.append('venue', meta.venue);
+    const res = await fetch(`${BASE}/api/ingest/pdf`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+  getSettings: () => req('/api/settings'),
+  saveSettings: (body: any) => req('/api/settings', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Graph-Grounded ML Research Chatbot (google-antigravity SDK + SQLite + OpenAlex + arXiv)
+  getChatHistory: (sessionId = 'default') => req(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`),
+  sendChat: (
+    message: string,
+    mode = 'auto',
+    includeLiveScholar = true,
+    sessionId = 'default',
+    model = 'gemini-4-neon',
+    thinkingLevel = 'high'
+  ) =>
+    req('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        mode,
+        model,
+        thinking_level: thinkingLevel,
+        include_live_scholar: includeLiveScholar,
+        session_id: sessionId,
+      }),
+    }),
+  clearChatHistory: (sessionId = 'default') =>
+    req(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
+  streamChat: async (
+    params: {
+      message: string;
+      mode?: string;
+      model?: string;
+      thinking_level?: string;
+      include_live_scholar?: boolean;
+      session_id?: string;
+    },
+    onEvent: (ev: any) => void,
+    signal?: AbortSignal
+  ) => {
+    const res = await fetch(`${BASE}/api/chat/stream`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({
+        message: params.message,
+        mode: params.mode ?? 'auto',
+        model: params.model ?? 'gemini-4-neon',
+        thinking_level: params.thinking_level ?? 'high',
+        include_live_scholar: params.include_live_scholar ?? true,
+        session_id: params.session_id ?? 'default',
+      }),
+      signal,
+    });
+    if (res.status === 401) {
+      throw new Error('Cloudflare Access session expired — reload to sign in.');
+    }
+    if (!res.ok || !res.body) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const data = await res.json();
+        msg = data.detail || data.error || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let sepIdx: number;
+      while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+        const block = buf.slice(0, sepIdx);
+        buf = buf.slice(sepIdx + 2);
+        for (const rawLine of block.split('\n')) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          try {
+            onEvent(JSON.parse(payload));
+          } catch {
+            // ignore partial heartbeat/comment
+          }
+        }
+      }
+    }
+  },
+  saveLivePaper: (paper: any) => req('/api/ingest/live-paper', { method: 'POST', body: JSON.stringify(paper) }),
+};

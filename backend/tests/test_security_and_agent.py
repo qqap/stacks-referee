@@ -1,0 +1,356 @@
+"""
+Deep security, cryptographic Access JWT, CSRF, SSRF, google-antigravity SDK sandbox,
+and full graph-agent API verification suite.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+import httpx
+import jwt
+from jwt.algorithms import RSAAlgorithm
+
+from app.db import db_session, init_db
+from app.main import create_app
+from app.security import AccessPolicy, assert_allowed_academic_url, clear_jwks_cache
+from app.seed_ml_corpus import seed_if_empty
+from app.services.research_agent import _create_readonly_graph_tools, build_sandboxed_agy_config
+
+TEAM_DOMAIN = "example-team.cloudflareaccess.com"
+RESEARCH_AUD = "research-aud-7f9a393c-strict-unique-tag"
+OTHER_APP_AUD = "other-app-aud-00112233445566778899aabbccddeeff00112233445566778899"
+ALLOWED_EMAIL = "researcher@example.com"
+ALLOWED_ORIGIN = "https://research.example.com"
+KID = "test-cf-access-key-2026"
+FIXED_NOW = 1_800_000_000.0
+
+
+def _make_rsa_keypair():
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_jwk = json.loads(RSAAlgorithm.to_jwk(priv.public_key()))
+    pub_jwk["kid"] = KID
+    pub_jwk["alg"] = "RS256"
+    pub_jwk["use"] = "sig"
+    return priv, pub_jwk
+
+
+PRIV_KEY, PUB_JWK = _make_rsa_keypair()
+
+
+async def _mock_jwks(_domain: str):
+    return [PUB_JWK]
+
+
+def _sign_token(
+    email: str | None = ALLOWED_EMAIL,
+    aud: str | list[str] = RESEARCH_AUD,
+    iss: str = f"https://{TEAM_DOMAIN}",
+    exp: float = FIXED_NOW + 3600,
+    nbf: float | None = FIXED_NOW - 60,
+    kid: str = KID,
+    priv_key=PRIV_KEY,
+) -> str:
+    payload = {"iss": iss, "aud": aud, "exp": exp}
+    if nbf is not None:
+        payload["nbf"] = nbf
+    if email is not None:
+        payload["email"] = email
+    return jwt.encode(payload, priv_key, algorithm="RS256", headers={"kid": kid})
+
+
+def _make_test_app(aud: str = RESEARCH_AUD, require_cf_access: bool = True, gateway_secret: str = ""):
+    clear_jwks_cache()
+    policy = AccessPolicy(
+        team_domain=TEAM_DOMAIN,
+        audience=aud,
+        email=ALLOWED_EMAIL,
+        allowed_origins=(ALLOWED_ORIGIN, "https://example.com"),
+        require_cf_access=require_cf_access,
+        gateway_secret=gateway_secret,
+    )
+    return create_app(
+        policy_loader=lambda: policy,
+        jwks_fetcher=_mock_jwks,
+        clock=lambda: FIXED_NOW,
+    )
+
+
+class TestStacksSecurityAndAgySdk(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        with db_session() as conn:
+            seed_if_empty(conn)
+
+    async def test_01_fail_closed_when_aud_unconfigured(self):
+        app = _make_test_app(aud="")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://research.example.com") as client:
+            for path in ["/", "/api/health", "/api/bootstrap"]:
+                r = await client.get(path)
+                self.assertEqual(r.status_code, 503, f"Expected 503 fail-closed on {path}")
+                self.assertEqual(r.json()["error"], "access_aud_not_configured")
+                self.assertNotIn("<html", r.text.lower())
+                self.assertEqual(r.headers.get("x-frame-options"), "DENY")
+                self.assertEqual(r.headers.get("x-robots-tag"), "noindex, nofollow")
+
+    async def test_02_rejects_missing_malformed_and_forged_jwts(self):
+        app = _make_test_app()
+        other_priv, _ = _make_rsa_keypair()
+
+        cases = [
+            ("missing", None),
+            ("malformed", "not.a.jwt"),
+            ("alg_none", jwt.encode({"email": ALLOWED_EMAIL, "aud": RESEARCH_AUD, "iss": f"https://{TEAM_DOMAIN}", "exp": FIXED_NOW + 3600}, "", algorithm="none")),
+            ("alg_hs256", jwt.encode({"email": ALLOWED_EMAIL, "aud": RESEARCH_AUD, "iss": f"https://{TEAM_DOMAIN}", "exp": FIXED_NOW + 3600}, "secret", algorithm="HS256", headers={"kid": KID})),
+            ("wrong_sig_key", _sign_token(priv_key=other_priv)),
+            ("unknown_kid", _sign_token(kid="unknown-kid")),
+            ("wrong_issuer", _sign_token(iss="https://evil.cloudflareaccess.com")),
+            ("other_app_aud_replay", _sign_token(aud=OTHER_APP_AUD)),
+            ("expired", _sign_token(exp=FIXED_NOW - 1)),
+            ("future_nbf", _sign_token(nbf=FIXED_NOW + 600)),
+            ("wrong_email", _sign_token(email="attacker@gmail.com")),
+            ("lookalike_email", _sign_token(email="researcher@evil.com")),
+            ("service_token_no_email", _sign_token(email=None)),
+            ("empty_email", _sign_token(email="")),
+        ]
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://research.example.com") as client:
+            for label, tok in cases:
+                headers = {"Cf-Access-Jwt-Assertion": tok} if tok is not None else {}
+                r = await client.get("/api/bootstrap", headers=headers)
+                self.assertEqual(r.status_code, 401, f"Case '{label}' should return 401, got {r.status_code}")
+                r_root = await client.get("/", headers=headers)
+                self.assertEqual(r_root.status_code, 401, f"Case '{label}' should block HTML / too")
+
+    async def test_03_tunneled_request_never_bypasses_auth(self):
+        # Even if require_cf_access=False (local dev flag), CF-Ray / external Host MUST still require Access JWT!
+        app = _make_test_app(require_cf_access=False)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://research.example.com") as client:
+            r1 = await client.get("/api/bootstrap", headers={"Host": "research.example.com"})
+            self.assertEqual(r1.status_code, 401)
+            r2 = await client.get("/api/bootstrap", headers={"Host": "127.0.0.1:8000", "CF-Ray": "8f123abc-SJC"})
+            self.assertEqual(r2.status_code, 401)
+
+    async def test_04_valid_jwt_and_security_headers_and_csrf(self):
+        app = _make_test_app()
+        # Case-insensitive email matching (Google OIDC may return Researcher@example.com)
+        valid_jwt = _sign_token(email="Researcher@example.com", aud=[RESEARCH_AUD])
+        auth_headers = {"Cf-Access-Jwt-Assertion": valid_jwt}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://research.example.com") as client:
+            # HTML + strict CSP + security headers
+            r_html = await client.get("/", headers=auth_headers)
+            self.assertEqual(r_html.status_code, 200)
+            self.assertIn("default-src 'self'", r_html.headers.get("content-security-policy", ""))
+            self.assertIn("frame-ancestors 'none'", r_html.headers.get("content-security-policy", ""))
+            self.assertEqual(r_html.headers.get("x-frame-options"), "DENY")
+            self.assertEqual(r_html.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r_html.headers.get("cache-control"), "private, no-store")
+            self.assertEqual(r_html.headers.get("x-robots-tag"), "noindex, nofollow")
+            self.assertIn("max-age=31536000", r_html.headers.get("strict-transport-security", ""))
+
+            # Health confirms verified identity + agy SDK installed
+            r_health = await client.get("/api/health", headers=auth_headers)
+            self.assertEqual(r_health.status_code, 200)
+            hdata = r_health.json()
+            self.assertEqual(hdata["access_email"], "Researcher@example.com")
+            self.assertTrue(hdata["agy_sdk"]["sdk_installed"])
+            self.assertEqual(hdata["agy_sdk"]["sandbox_mode"], "zero-shell-zero-fs-custom-graph-tools-only")
+
+            # CSRF rejection on bad Origin, null Origin, and missing Origin
+            for bad_headers in [
+                {**auth_headers, "Origin": "https://evil.com"},
+                {**auth_headers, "Origin": "null"},
+                {**auth_headers},  # missing both Origin & Sec-Fetch-Site
+            ]:
+                r_csrf = await client.post("/api/chat", headers=bad_headers, json={"message": "hello", "include_live_scholar": False})
+                self.assertEqual(r_csrf.status_code, 403, f"CSRF should block {bad_headers}")
+
+            # Payload size cap > 256 KiB -> 413
+            big_body = json.dumps({"message": "A" * (270 * 1024)})
+            r_big = await client.post(
+                "/api/chat",
+                headers={**auth_headers, "Origin": ALLOWED_ORIGIN, "Content-Type": "application/json"},
+                content=big_body,
+            )
+            self.assertEqual(r_big.status_code, 413)
+
+            # Invalid PDF magic header -> 400
+            r_pdf = await client.post(
+                "/api/ingest/pdf",
+                headers={**auth_headers, "Origin": ALLOWED_ORIGIN},
+                files={"file": ("evil.pdf", b"NOT_A_PDF_SCRIPT", "application/pdf")},
+            )
+            self.assertEqual(r_pdf.status_code, 400)
+
+            # Path traversal never leaks OS files
+            r_trav = await client.get("/../../Windows/win.ini", headers=auth_headers)
+            self.assertNotIn("[fonts]", r_trav.text.lower())
+
+    def test_05_ssrf_allowlist(self):
+        self.assertTrue(assert_allowed_academic_url("https://api.openalex.org/works?search=mamba").startswith("https://"))
+        self.assertTrue(assert_allowed_academic_url("https://export.arxiv.org/api/query?id_list=2405.21060").startswith("https://"))
+        for bad in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:8000/api/settings",
+            "http://api.openalex.org/works",
+            "https://evil.com/works",
+            "file:///C:/Windows/win.ini",
+        ]:
+            with self.assertRaises(ValueError, msg=f"SSRF check failed to block {bad}"):
+                assert_allowed_academic_url(bad)
+
+    def test_06_agy_sdk_sandbox_enforces_zero_shell_and_fs_tools(self):
+        import google.antigravity as ga
+
+        captured = []
+        tools = _create_readonly_graph_tools(captured, include_live_scholar=False)
+        self.assertEqual(len(tools), 6)
+
+        cfg = build_sandboxed_agy_config(
+            api_key="dummy-test-key",
+            model_id="gemini-4-neon",
+            thinking_level="xhigh",
+            system_instructions="test",
+            custom_tools=tools,
+        )
+        # Verify ZERO builtin shell/FS tools, ZERO subagents, ZERO mounted workspaces!
+        self.assertFalse(cfg.capabilities.enable_subagents)
+        self.assertEqual(cfg.capabilities.enabled_tools, [])
+        self.assertEqual(cfg.workspaces, [])
+        self.assertEqual(cfg.model.name, "gemini-4-neon")
+        self.assertEqual(cfg.model.endpoint.options.thinking_level, ga.ThinkingLevel.EXTRA_HIGH)
+
+        # Verify unknown model falls back strictly to gemini-4-neon
+        cfg_bad = build_sandboxed_agy_config("dummy", "../../../etc/passwd", "high", "test", tools)
+        self.assertEqual(cfg_bad.model.name, "gemini-4-neon")
+
+        # Exercise read-only custom graph tools directly against local SQLite!
+        res_search = json.loads(tools[0]("Mamba state space"))
+        self.assertGreater(len(res_search), 0)
+        res_uni = json.loads(tools[1]("Tri Dao"))
+        self.assertGreater(res_uni["total_events"], 20)
+        res_shared = json.loads(tools[2]("Tri Dao", "Albert Gu"))
+        self.assertGreater(res_shared["jaccard"]["persons_pct"], 10)
+        res_bridge = json.loads(tools[3]("Tri Dao, Albert Gu, Songlin Yang"))
+        self.assertGreater(res_bridge["total_bridging"], 5)
+
+    async def test_07_authenticated_chat_and_live_paper_roundtrip(self):
+        # Also verify X-Stacks-Gateway-Secret enforcement when set
+        app = _make_test_app(gateway_secret="test-gw-secret-256")
+        valid_jwt = _sign_token()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://example.com") as client:
+            r_no_gw = await client.get("/api/health", headers={"Cf-Access-Jwt-Assertion": valid_jwt})
+            self.assertEqual(r_no_gw.status_code, 403)
+            r_bad_gw = await client.get("/api/health", headers={"Cf-Access-Jwt-Assertion": valid_jwt, "X-Stacks-Gateway-Secret": "wrong"})
+            self.assertEqual(r_bad_gw.status_code, 403)
+
+        headers = {"Cf-Access-Jwt-Assertion": valid_jwt, "Origin": "https://example.com", "X-Stacks-Gateway-Secret": "test-gw-secret-256"}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://example.com") as client:
+            # Bridging + shared comparison query through full API
+            r_chat = await client.post(
+                "/api/chat",
+                headers=headers,
+                json={
+                    "message": "Compare Tri Dao and Albert Gu and find bridging papers citing both of them.",
+                    "mode": "auto",
+                    "model": "gemini-4-neon",
+                    "thinking_level": "low",
+                    "session_id": "test-suite-session",
+                    "include_live_scholar": False,
+                },
+            )
+            self.assertEqual(r_chat.status_code, 200)
+            body = r_chat.json()
+            msg = body["message"]
+            self.assertIn("bridging_papers", msg["evidence"])
+            self.assertGreater(len(msg["evidence"]["bridging_papers"]), 0)
+            self.assertIsNotNone(msg["evidence"]["shared_universe"])
+            self.assertGreater(len(msg["tools_used"]), 0)
+
+            # History persisted & clearable
+            r_hist = await client.get("/api/chat/history?session_id=test-suite-session", headers=headers)
+            self.assertEqual(r_hist.status_code, 200)
+            self.assertGreaterEqual(len(r_hist.json()["messages"]), 2)
+
+            r_del = await client.delete("/api/chat/history?session_id=test-suite-session", headers=headers)
+            self.assertEqual(r_del.status_code, 200)
+
+    def test_08_academic_query_builder_and_reranker_hygiene(self):
+        from app.services.research_agent import _rerank_and_dedup_papers, build_academic_queries
+
+        # Preserves short researcher surnames like Tri Dao & Albert Gu
+        q = build_academic_queries(
+            "Compare Tri Dao and Albert Gu bridging papers",
+            matched_thinkers=[{"name": "Tri Dao"}, {"name": "Albert Gu"}],
+        )
+        self.assertIn("Tri Dao", q["oa_primary"])
+        self.assertIn("Albert Gu", q["oa_primary"])
+
+        # Prompt-Anchor Gate + off-modality filter eliminates neuroscience/vision noise
+        candidates = [
+            {
+                "source": "openalex",
+                "external_id": "W1",
+                "title": "Decoding the brain: From neural representations to mechanistic models",
+                "year": 2024,
+                "venue": "Cell",
+                "citation_count": 200,
+                "abstract": "Neuroscience mechanistic models of cortical brain representations.",
+                "_facet": "facet_1",
+            },
+            {
+                "source": "openalex",
+                "external_id": "W2",
+                "title": "Visual Representations inside the Language Model",
+                "year": 2025,
+                "venue": "arXiv",
+                "citation_count": 50,
+                "abstract": "Probing visual object features inside multimodal language models.",
+                "_facet": "facet_1",
+            },
+            {
+                "source": "openalex",
+                "external_id": "W3",
+                "title": "History Matters: Temporal Knowledge Editing in Large Language Model",
+                "year": 2024,
+                "venue": "AAAI",
+                "citation_count": 53,
+                "abstract": "Evaluates temporal knowledge editing and catastrophic forgetting of historical knowledge in weights.",
+                "_facet": "facet_2",
+            },
+            {
+                "source": "openalex",
+                "external_id": "W4",
+                "title": "CHRONOEXPERT: A Temporal Mixture-of-Experts for Knowledge Editing",
+                "year": 2026,
+                "venue": "Findings of EMNLP",
+                "citation_count": 5,
+                "abstract": "Mid-layer temporal key collinearity causes catastrophic temporal interference during weight edits.",
+                "_facet": "facet_2",
+            },
+        ]
+        ranked = _rerank_and_dedup_papers(
+            candidates,
+            prompt="model cannot do temporal computation correctly and this makes it harder to inject temporal data into weights",
+            queries=["mechanistic interpretability temporal representations", "temporal knowledge editing language models"],
+            exclude_terms=["video", "visual", "brain", "medical"],
+            limit=4,
+        )
+        titles = [p["title"] for p in ranked]
+        self.assertIn("History Matters: Temporal Knowledge Editing in Large Language Model", titles[:2])
+        self.assertIn("CHRONOEXPERT: A Temporal Mixture-of-Experts for Knowledge Editing", titles[:2])
+        self.assertNotIn("Decoding the brain: From neural representations to mechanistic models", titles[:2])
+        self.assertNotIn("Visual Representations inside the Language Model", titles[:2])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
