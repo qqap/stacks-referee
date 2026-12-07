@@ -15,7 +15,9 @@ from fastapi.responses import FileResponse, Response
 
 from app.db import PDF_DIR, db_session, json_loads
 from app.models import BundleCreate, BundleItemAdd
-from app.security import MAX_PDF_BYTES, assert_allowed_academic_url, assert_allowed_pdf_url
+from app.security import assert_allowed_academic_url, assert_allowed_pdf_url
+
+MAX_PDF_PREVIEW_BYTES = 150 * 1024 * 1024  # 150 MiB cap for large academic/arXiv PDFs with high-res figures
 from app.services.citation_engine import get_citation_universe
 from app.services.ingestor import reconstruct_openalex_abstract, slugify
 
@@ -568,7 +570,7 @@ async def stream_pdf_preview(
     """
     SSRF-hardened same-origin inline PDF preview endpoint.
     Streams either a local held PDF (strictly inside PDF_DIR) or a verified academic PDF
-    from our strict academic host allowlist (cached cleanly on disk, max 25 MiB, %PDF- checked).
+    from our strict academic host allowlist (streamed to disk cache, max 150 MiB, %PDF- checked).
     """
     # 1. Local DB held PDF or arXiv fallback
     clean_ax = _clean_arxiv_id(arxiv_id)
@@ -617,42 +619,96 @@ async def stream_pdf_preview(
             headers={"Content-Disposition": f'inline; filename="{fname}"'},
         )
 
-    # Fetch safely with strict size cap, redirect allowlist check, and %PDF- magic header verification
+    # Stream-fetch safely to atomic temp file with size cap, redirect allowlist check, and %PDF- magic verification
+    tmp_path = cache_path.with_suffix(f".{os.getpid()}.{id(cache_path)}.tmp") if cache_path else None
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+        timeout = httpx.Timeout(connect=12.0, read=60.0, write=15.0, pool=15.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             cur_url = target_url
-            resp = None
-            for _ in range(4):
+            for _ in range(5):
                 assert_allowed_pdf_url(cur_url)
-                resp = await client.get(
+                async with client.stream(
+                    "GET",
                     cur_url,
                     headers={"User-Agent": "StacksReferee/1.0", "Accept": "application/pdf"},
-                )
-                if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
-                    nxt = httpx.URL(cur_url).join(resp.headers["location"])
-                    cur_url = str(nxt)
-                    continue
-                break
-            if not resp or resp.status_code != 200:
-                raise HTTPException(status_code=502, detail="Could not retrieve upstream PDF")
-            content = resp.content
-            if len(content) > MAX_PDF_BYTES:
-                raise HTTPException(status_code=413, detail="Upstream PDF exceeds 25 MiB cap")
-            if not content.startswith(b"%PDF-"):
-                raise HTTPException(status_code=422, detail="Upstream resource is not a valid PDF document")
-            if cache_path:
-                cache_path.write_bytes(content)
-            return Response(
-                content=content,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{fname}"'},
-            )
+                ) as resp:
+                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                        nxt = httpx.URL(cur_url).join(resp.headers["location"])
+                        cur_url = str(nxt)
+                        continue
+                    if resp.status_code != 200:
+                        raise HTTPException(status_code=502, detail=f"Could not retrieve upstream PDF (HTTP {resp.status_code})")
+
+                    cl_hdr = resp.headers.get("content-length", "").strip()
+                    if cl_hdr.isdigit() and int(cl_hdr) > MAX_PDF_PREVIEW_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"Upstream PDF exceeds {MAX_PDF_PREVIEW_BYTES // (1024 * 1024)} MiB preview cap",
+                        )
+
+                    total = 0
+                    header_checked = False
+                    if tmp_path is not None:
+                        _PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                        with tmp_path.open("wb") as fh:
+                            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                                if not chunk:
+                                    continue
+                                if not header_checked:
+                                    if not chunk.startswith(b"%PDF-"):
+                                        raise HTTPException(status_code=422, detail="Upstream resource is not a valid PDF document")
+                                    header_checked = True
+                                total += len(chunk)
+                                if total > MAX_PDF_PREVIEW_BYTES:
+                                    raise HTTPException(
+                                        status_code=413,
+                                        detail=f"Upstream PDF exceeds {MAX_PDF_PREVIEW_BYTES // (1024 * 1024)} MiB preview cap",
+                                    )
+                                fh.write(chunk)
+                        if not header_checked or total == 0:
+                            raise HTTPException(status_code=422, detail="Upstream PDF response was empty")
+                        os.replace(str(tmp_path), str(cache_path))
+                        tmp_path = None
+                        return FileResponse(
+                            str(cache_path),
+                            media_type="application/pdf",
+                            headers={"Content-Disposition": f'inline; filename="{fname}"'},
+                        )
+
+                    # Fallback when no cache_path is set
+                    buf = bytearray()
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        if not chunk:
+                            continue
+                        if not header_checked:
+                            if not chunk.startswith(b"%PDF-"):
+                                raise HTTPException(status_code=422, detail="Upstream resource is not a valid PDF document")
+                            header_checked = True
+                        total += len(chunk)
+                        if total > MAX_PDF_PREVIEW_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Upstream PDF exceeds {MAX_PDF_PREVIEW_BYTES // (1024 * 1024)} MiB preview cap",
+                            )
+                        buf.extend(chunk)
+                    return Response(
+                        content=bytes(buf),
+                        media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{fname}"'},
+                    )
+            raise HTTPException(status_code=502, detail="Too many redirects fetching upstream PDF")
     except HTTPException:
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
         raise HTTPException(status_code=502, detail="Failed fetching upstream PDF")
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
 
 
 @router.get("/works/{work_id}")
