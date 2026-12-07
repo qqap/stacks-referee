@@ -70,11 +70,45 @@ class MemoCreate(BaseModel):
 class CrossAnalysisRequest(BaseModel):
     entity_ids: List[int] = Field(default_factory=list)
     school_ids: List[int] = Field(default_factory=list)
+    school_cone_ids: List[int] = Field(default_factory=list)  # Schools included with full `+N sub` descendant cone
+    venues: List[str] = Field(default_factory=list)
+    topic_tags: List[str] = Field(default_factory=list)
     min_entities: int = 2
     mode: str = "all"  # all | strict
     db_filter: str = "all"  # all | in_db | external
     query: str = ""
-    sort_by: str = "relevance"  # relevance | balance | min_works | total_works | citations | year
+    sort_by: str = "balance"  # balance | relevance | min_works | thinkers_hit | total_works | citations | year
+
+
+class SchoolCreate(BaseModel):
+    name: str
+    description: str = ""
+    discipline: str = "Interdisciplinary"
+    tradition: str = ""
+    color: str = "#6366f1"
+    parent_id: Optional[int] = None
+    thinker_ids: List[int] = Field(default_factory=list)
+
+
+class SchoolUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    discipline: Optional[str] = None
+    tradition: Optional[str] = None
+    color: Optional[str] = None
+    parent_id: Optional[int] = None
+
+
+class SchoolMemberPatch(BaseModel):
+    thinker_id: int
+    action: str = "add"  # add | remove
+    circle: str = "member"
+
+
+class LiveSchoolCrossRequest(BaseModel):
+    school_ids: List[int] = Field(default_factory=list)
+    school_cone_ids: List[int] = Field(default_factory=list)
+    entity_ids: List[int] = Field(default_factory=list)
 
 
 class TriageRequest(BaseModel):

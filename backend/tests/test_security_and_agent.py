@@ -351,6 +351,79 @@ class TestStacksSecurityAndAgySdk(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Decoding the brain: From neural representations to mechanistic models", titles[:2])
         self.assertNotIn("Visual Representations inside the Language Model", titles[:2])
 
+    async def test_09_schools_forest_and_school_cross_examination(self):
+        app = _make_test_app()
+        valid_jwt = _sign_token()
+        headers = {"Cf-Access-Jwt-Assertion": valid_jwt, "Origin": ALLOWED_ORIGIN}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ALLOWED_ORIGIN) as client:
+            # 1. Schools forest with nested parent trees + sub-schools
+            r_forest = await client.get("/api/referee/schools", headers=headers)
+            self.assertEqual(r_forest.status_code, 200)
+            forest = r_forest.json()
+            self.assertGreaterEqual(forest["summary"]["total_schools"], 8)
+            self.assertGreaterEqual(forest["summary"]["tree_roots"], 2)
+            tree_roots = [n for n in forest["tree"] if n["subschools_count"] > 0]
+            self.assertGreaterEqual(len(tree_roots), 2)
+
+            # 2. School Detail Hub (Thinkers coverage audit table + citing papers)
+            s_a = tree_roots[0]
+            s_b = tree_roots[1]
+            r_det = await client.get(f"/api/referee/schools/{s_a['id']}", headers=headers)
+            self.assertEqual(r_det.status_code, 200)
+            det = r_det.json()
+            self.assertGreater(len(det["thinkers"]), 0)
+            self.assertIn("works_pct", det["thinkers"][0])
+            self.assertIn("citations_pct", det["thinkers"][0])
+
+            # 3. School A (+N sub cone) × School B (+N sub cone) Cross-Examination
+            r_cross = await client.post(
+                "/api/referee/cross-analysis",
+                headers=headers,
+                json={
+                    "school_cone_ids": [s_a["id"], s_b["id"]],
+                    "min_entities": 2,
+                    "sort_by": "balance",
+                },
+            )
+            self.assertEqual(r_cross.status_code, 200)
+            cdata = r_cross.json()
+            self.assertEqual(len(cdata["entities"]), 2)
+            self.assertGreater(cdata["total_bridging"], 0)
+            top = cdata["papers"][0]
+            self.assertGreater(top["thinkers_hit"], 0)
+            self.assertGreater(top["works_hit"], 0)
+            ek0 = cdata["entities"][0]["key"]
+            self.assertIn("thinkers", top["breakdown"][ek0])
+            self.assertGreater(len(top["breakdown"][ek0]["thinkers"]), 0)
+            self.assertGreater(len(top["breakdown"][ek0]["thinkers"][0]["works"]), 0)
+            self.assertGreater(len(cdata["coverage_columns"]), 0)
+
+    async def test_10_inline_citation_resolver_and_pdf_ssrf_guard(self):
+        app = _make_test_app()
+        valid_jwt = _sign_token()
+        headers = {"Cf-Access-Jwt-Assertion": valid_jwt, "Origin": ALLOWED_ORIGIN}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ALLOWED_ORIGIN) as client:
+            # Local held bib_key resolves cleanly to same-origin arXiv PDF preview URL
+            r_res = await client.get("/api/works/resolve-citation?bib_key=gu2022s4", headers=headers)
+            self.assertEqual(r_res.status_code, 200)
+            data = r_res.json()
+            self.assertTrue(data["found"])
+            self.assertTrue(data["pdf_available"])
+            self.assertIn("/api/works/pdf-preview?", data["pdf_preview_url"])
+
+            # SSRF guard blocks arbitrary non-academic PDF preview URLs!
+            r_ssrf = await client.get(
+                "/api/works/pdf-preview?pdf_url=https://evil.example.com/payload.pdf",
+                headers=headers,
+            )
+            self.assertEqual(r_ssrf.status_code, 400)
+
+            r_meta = await client.get(
+                "/api/works/pdf-preview?pdf_url=http://169.254.169.254/latest/meta-data/",
+                headers=headers,
+            )
+            self.assertEqual(r_meta.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

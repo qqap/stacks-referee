@@ -1,16 +1,23 @@
+import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote, urlencode
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 
-from app.db import db_session, json_loads
+from app.db import PDF_DIR, db_session, json_loads
 from app.models import BundleCreate, BundleItemAdd
+from app.security import MAX_PDF_BYTES, assert_allowed_academic_url, assert_allowed_pdf_url
 from app.services.citation_engine import get_citation_universe
-from app.services.ingestor import slugify
+from app.services.ingestor import reconstruct_openalex_abstract, slugify
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -288,6 +295,364 @@ def search_works(
                 "tags": [{"name": k, "count": v} for k, v in tag_facet.most_common(18)],
             },
         }
+
+
+_ARXIV_ID_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$")
+_PDF_CACHE_DIR = PDF_DIR / "cache"
+_PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _clean_arxiv_id(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"(\d{4}\.\d{4,5}(?:v\d+)?)", s)
+    if not m:
+        return ""
+    cand = m.group(1)
+    return cand if _ARXIV_ID_RE.fullmatch(cand) else ""
+
+
+def _safe_local_pdf(pdf_path_str: str) -> Optional[Path]:
+    if not pdf_path_str:
+        return None
+    try:
+        p = Path(pdf_path_str).resolve()
+        if p.is_file() and str(p).startswith(str(PDF_DIR.resolve())):
+            return p
+    except Exception:
+        return None
+    return None
+
+
+async def _fetch_openalex_single(url: str) -> Optional[Dict[str, Any]]:
+    try:
+        safe = assert_allowed_academic_url(url)
+        mailto = os.environ.get("OPENALEX_EMAIL", "research@example.com").strip() or "research@example.com"
+        async with httpx.AsyncClient(timeout=9.0, follow_redirects=False) as client:
+            r = await client.get(safe, headers={"User-Agent": f"StacksReferee/1.0 (mailto:{mailto})", "Accept": "application/json"})
+            if r.status_code == 200:
+                return r.json()
+    except Exception:
+        return None
+    return None
+
+
+@router.get("/works/resolve-citation")
+async def resolve_citation_preview(
+    bib_key: str = Query(""),
+    work_id: Optional[int] = Query(None),
+    arxiv_id: str = Query(""),
+    doi: str = Query(""),
+    title: str = Query(""),
+) -> Dict[str, Any]:
+    """
+    Resolves any inline citation (local bib_key, work_id, arXiv ID, DOI, or paper title)
+    into full paper metadata + same-origin PDF preview URL for 1-click inline viewing.
+    """
+    clean_ax = _clean_arxiv_id(arxiv_id)
+    clean_doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", (doi or "").strip(), flags=re.I).strip()
+    clean_bib = (bib_key or "").strip()
+    clean_title = (title or "").strip()
+
+    # 1. Check local SQLite corpus first
+    local_work: Optional[Dict[str, Any]] = None
+    local_authors: List[str] = []
+    with db_session() as conn:
+        row = None
+        if work_id:
+            row = conn.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
+        if not row and clean_bib:
+            row = conn.execute("SELECT * FROM works WHERE LOWER(bib_key) = LOWER(?)", (clean_bib,)).fetchone()
+        if not row and clean_ax:
+            row = conn.execute("SELECT * FROM works WHERE arxiv_id = ? OR arxiv_id LIKE ?", (clean_ax, f"{clean_ax}%")).fetchone()
+        if not row and clean_doi:
+            row = conn.execute("SELECT * FROM works WHERE LOWER(doi) = LOWER(?)", (clean_doi,)).fetchone()
+        if not row and clean_title and len(clean_title) >= 8:
+            row = conn.execute("SELECT * FROM works WHERE LOWER(title) LIKE LOWER(?) LIMIT 1", (f"%{clean_title[:60]}%",)).fetchone()
+        if row:
+            local_work = dict(row)
+            local_authors = [
+                a["author_name"]
+                for a in conn.execute("SELECT author_name FROM work_authors WHERE work_id = ? ORDER BY author_order", (row["id"],)).fetchall()
+            ]
+
+    if local_work:
+        w_ax = _clean_arxiv_id(local_work.get("arxiv_id") or "") or clean_ax
+        w_doi = (local_work.get("doi") or "").strip() or clean_doi
+        has_local_pdf = _safe_local_pdf(local_work.get("pdf_path") or "") is not None
+        pdf_params: Dict[str, str] = {}
+        if has_local_pdf:
+            pdf_params["work_id"] = str(local_work["id"])
+        elif w_ax:
+            pdf_params["arxiv_id"] = w_ax
+
+        ext_pdf = f"https://arxiv.org/pdf/{w_ax}.pdf" if w_ax else ""
+        # If neither local PDF nor arXiv ID, probe OpenAlex OA PDF via DOI
+        if not pdf_params and w_doi:
+            oa = await _fetch_openalex_single(f"https://api.openalex.org/works/https://doi.org/{quote(w_doi)}")
+            if oa:
+                oa_pdf = ((oa.get("best_oa_location") or {}).get("pdf_url") or (oa.get("open_access") or {}).get("oa_url") or "").strip()
+                if oa_pdf:
+                    ext_pdf = oa_pdf
+                    try:
+                        assert_allowed_pdf_url(oa_pdf)
+                        pdf_params["pdf_url"] = oa_pdf
+                    except ValueError:
+                        pass
+
+        return {
+            "found": True,
+            "held": bool(local_work.get("held")),
+            "work_id": int(local_work["id"]),
+            "bib_key": local_work.get("bib_key") or "",
+            "title": local_work.get("title") or "",
+            "authors": local_authors,
+            "year": int(local_work.get("year") or 0),
+            "venue": local_work.get("venue") or "",
+            "citation_count": int(local_work.get("citation_count") or 0),
+            "abstract": local_work.get("abstract") or local_work.get("tldr") or "",
+            "arxiv_id": w_ax,
+            "doi": w_doi,
+            "external_url": local_work.get("url") or (f"https://arxiv.org/abs/{w_ax}" if w_ax else (f"https://doi.org/{w_doi}" if w_doi else "")),
+            "pdf_available": bool(pdf_params),
+            "pdf_preview_url": f"/api/works/pdf-preview?{urlencode(pdf_params)}" if pdf_params else "",
+            "pdf_external_url": ext_pdf,
+        }
+
+    # 2. Live resolution for arXiv ID (always has direct PDF!)
+    if clean_ax:
+        meta_title = f"arXiv:{clean_ax}"
+        meta_authors: List[str] = []
+        meta_year = int(f"20{clean_ax[:2]}") if clean_ax[:2].isdigit() else 2025
+        meta_venue = "arXiv"
+        meta_abstract = ""
+        meta_cites = 0
+        # Fast metadata lookup via OpenAlex DOI (10.48550/arxiv.XXXX.XXXXX), fallback to arXiv Atom
+        oa = await _fetch_openalex_single(f"https://api.openalex.org/works/https://doi.org/10.48550/arXiv.{quote(clean_ax)}")
+        if oa and oa.get("display_name"):
+            meta_title = str(oa["display_name"]).strip()
+            meta_year = int(oa.get("publication_year") or meta_year)
+            meta_cites = int(oa.get("cited_by_count") or 0)
+            meta_authors = [
+                a["author"]["display_name"]
+                for a in (oa.get("authorships") or [])
+                if isinstance(a, dict) and isinstance(a.get("author"), dict) and a["author"].get("display_name")
+            ][:8]
+            meta_abstract = reconstruct_openalex_abstract(oa.get("abstract_inverted_index"))[:2000]
+            src = ((oa.get("primary_location") or {}).get("source") or {}).get("display_name")
+            if src:
+                meta_venue = src
+        else:
+            try:
+                safe_ax = assert_allowed_academic_url(f"https://export.arxiv.org/api/query?id_list={quote(clean_ax)}")
+                async with httpx.AsyncClient(timeout=7.0, follow_redirects=False) as client:
+                    ar = await client.get(safe_ax)
+                    if ar.status_code == 200 and "<entry>" in ar.text:
+                        entry = ar.text.split("<entry>", 1)[1]
+                        tm = re.search(r"<title[^>]*>([\s\S]*?)</title>", entry, re.I)
+                        sm = re.search(r"<summary[^>]*>([\s\S]*?)</summary>", entry, re.I)
+                        if tm:
+                            meta_title = re.sub(r"\s+", " ", tm.group(1)).strip()
+                        if sm:
+                            meta_abstract = re.sub(r"\s+", " ", sm.group(1)).strip()[:2000]
+                        meta_authors = [re.sub(r"\s+", " ", m).strip() for m in re.findall(r"<author>\s*<name>([\s\S]*?)</name>", entry, re.I)][:8]
+            except Exception:
+                pass
+
+        return {
+            "found": True,
+            "held": False,
+            "work_id": None,
+            "bib_key": "",
+            "title": meta_title,
+            "authors": meta_authors,
+            "year": meta_year,
+            "venue": meta_venue,
+            "citation_count": meta_cites,
+            "abstract": meta_abstract,
+            "arxiv_id": clean_ax,
+            "doi": f"10.48550/arXiv.{clean_ax}",
+            "external_url": f"https://arxiv.org/abs/{clean_ax}",
+            "pdf_available": True,
+            "pdf_preview_url": f"/api/works/pdf-preview?{urlencode({'arxiv_id': clean_ax})}",
+            "pdf_external_url": f"https://arxiv.org/pdf/{clean_ax}.pdf",
+        }
+
+    # 3. Live resolution via DOI or Title on OpenAlex
+    oa_work: Optional[Dict[str, Any]] = None
+    if clean_doi:
+        oa_work = await _fetch_openalex_single(f"https://api.openalex.org/works/https://doi.org/{quote(clean_doi)}")
+    if not oa_work and clean_title:
+        sr = await _fetch_openalex_single(f"https://api.openalex.org/works?search={quote(clean_title[:140])}&per-page=1")
+        if sr and sr.get("results"):
+            oa_work = sr["results"][0]
+
+    if oa_work and oa_work.get("display_name"):
+        # Check for arXiv ID in ids/locations or open-access PDF URL
+        found_ax = ""
+        oa_pdf = ""
+        for loc in [oa_work.get("best_oa_location"), oa_work.get("primary_location"), *(oa_work.get("locations") or [])]:
+            if not isinstance(loc, dict):
+                continue
+            for cand_u in (loc.get("pdf_url") or "", loc.get("landing_page_url") or ""):
+                if "arxiv.org" in cand_u.lower() and not found_ax:
+                    found_ax = _clean_arxiv_id(cand_u)
+                if loc.get("pdf_url") and not oa_pdf:
+                    oa_pdf = str(loc["pdf_url"]).strip()
+        if not found_ax:
+            found_ax = _clean_arxiv_id(str(oa_work.get("doi") or ""))
+        if not oa_pdf:
+            oa_pdf = str((oa_work.get("open_access") or {}).get("oa_url") or "").strip()
+
+        pdf_params = {}
+        if found_ax:
+            pdf_params["arxiv_id"] = found_ax
+            oa_pdf = oa_pdf or f"https://arxiv.org/pdf/{found_ax}.pdf"
+        elif oa_pdf:
+            try:
+                assert_allowed_pdf_url(oa_pdf)
+                pdf_params["pdf_url"] = oa_pdf
+            except ValueError:
+                pass
+
+        res_doi = str(oa_work.get("doi") or "").replace("https://doi.org/", "").strip() or clean_doi
+        src = ((oa_work.get("primary_location") or {}).get("source") or {}).get("display_name") or "OpenAlex"
+        authors = [
+            a["author"]["display_name"]
+            for a in (oa_work.get("authorships") or [])
+            if isinstance(a, dict) and isinstance(a.get("author"), dict) and a["author"].get("display_name")
+        ][:8]
+        return {
+            "found": True,
+            "held": False,
+            "work_id": None,
+            "bib_key": "",
+            "title": str(oa_work["display_name"]).strip(),
+            "authors": authors,
+            "year": int(oa_work.get("publication_year") or 0),
+            "venue": src,
+            "citation_count": int(oa_work.get("cited_by_count") or 0),
+            "abstract": reconstruct_openalex_abstract(oa_work.get("abstract_inverted_index"))[:2200],
+            "arxiv_id": found_ax,
+            "doi": res_doi,
+            "external_url": oa_work.get("id") or (f"https://doi.org/{res_doi}" if res_doi else ""),
+            "pdf_available": bool(pdf_params),
+            "pdf_preview_url": f"/api/works/pdf-preview?{urlencode(pdf_params)}" if pdf_params else "",
+            "pdf_external_url": oa_pdf,
+        }
+
+    return {
+        "found": False,
+        "held": False,
+        "title": clean_title or clean_bib or clean_doi or "Citation not found",
+        "authors": [],
+        "year": 0,
+        "venue": "",
+        "citation_count": 0,
+        "abstract": "Could not resolve an open-access PDF for this citation.",
+        "arxiv_id": "",
+        "doi": clean_doi,
+        "external_url": f"https://doi.org/{clean_doi}" if clean_doi else "",
+        "pdf_available": False,
+        "pdf_preview_url": "",
+        "pdf_external_url": "",
+    }
+
+
+@router.get("/works/pdf-preview")
+async def stream_pdf_preview(
+    work_id: Optional[int] = Query(None),
+    bib_key: str = Query(""),
+    arxiv_id: str = Query(""),
+    pdf_url: str = Query(""),
+):
+    """
+    SSRF-hardened same-origin inline PDF preview endpoint.
+    Streams either a local held PDF (strictly inside PDF_DIR) or a verified academic PDF
+    from our strict academic host allowlist (cached cleanly on disk, max 25 MiB, %PDF- checked).
+    """
+    # 1. Local DB held PDF or arXiv fallback
+    clean_ax = _clean_arxiv_id(arxiv_id)
+    if work_id or bib_key.strip():
+        with db_session() as conn:
+            row = (
+                conn.execute("SELECT id, bib_key, pdf_path, arxiv_id FROM works WHERE id = ?", (work_id,)).fetchone()
+                if work_id
+                else conn.execute("SELECT id, bib_key, pdf_path, arxiv_id FROM works WHERE LOWER(bib_key) = LOWER(?)", (bib_key.strip(),)).fetchone()
+            )
+            if row:
+                local_p = _safe_local_pdf(row["pdf_path"] or "")
+                if local_p:
+                    return FileResponse(
+                        str(local_p),
+                        media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{row["bib_key"]}.pdf"'},
+                    )
+                if not clean_ax:
+                    clean_ax = _clean_arxiv_id(row["arxiv_id"] or "")
+
+    # 2. Verified arXiv PDF (with disk cache)
+    target_url = ""
+    cache_path: Optional[Path] = None
+    fname = "paper.pdf"
+
+    if clean_ax:
+        target_url = f"https://arxiv.org/pdf/{clean_ax}.pdf"
+        cache_path = _PDF_CACHE_DIR / f"arxiv_{clean_ax}.pdf"
+        fname = f"arxiv-{clean_ax}.pdf"
+    elif pdf_url.strip():
+        try:
+            target_url = assert_allowed_pdf_url(pdf_url.strip())
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        h = hashlib.sha256(target_url.encode("utf-8")).hexdigest()[:24]
+        cache_path = _PDF_CACHE_DIR / f"oa_{h}.pdf"
+        fname = f"paper-{h[:10]}.pdf"
+    else:
+        raise HTTPException(status_code=404, detail="No PDF available for this citation")
+
+    if cache_path and cache_path.is_file() and cache_path.stat().st_size > 1000:
+        return FileResponse(
+            str(cache_path),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{fname}"'},
+        )
+
+    # Fetch safely with strict size cap, redirect allowlist check, and %PDF- magic header verification
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+            cur_url = target_url
+            resp = None
+            for _ in range(4):
+                assert_allowed_pdf_url(cur_url)
+                resp = await client.get(
+                    cur_url,
+                    headers={"User-Agent": "StacksReferee/1.0", "Accept": "application/pdf"},
+                )
+                if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                    nxt = httpx.URL(cur_url).join(resp.headers["location"])
+                    cur_url = str(nxt)
+                    continue
+                break
+            if not resp or resp.status_code != 200:
+                raise HTTPException(status_code=502, detail="Could not retrieve upstream PDF")
+            content = resp.content
+            if len(content) > MAX_PDF_BYTES:
+                raise HTTPException(status_code=413, detail="Upstream PDF exceeds 25 MiB cap")
+            if not content.startswith(b"%PDF-"):
+                raise HTTPException(status_code=422, detail="Upstream resource is not a valid PDF document")
+            if cache_path:
+                cache_path.write_bytes(content)
+            return Response(
+                content=content,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="{fname}"'},
+            )
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=502, detail="Failed fetching upstream PDF")
 
 
 @router.get("/works/{work_id}")

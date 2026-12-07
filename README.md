@@ -5,12 +5,12 @@ An open-source scholarly research workbench inspired by **Evgeny Morozov's Stack
 ## Core Modules
 
 - **Citation Universe (`PolarUniverseChart`) & Shared Canon (`A ∩ B`):** D3 polar and split-circle log-ratio diagrams with 2D bounding-box collision-free label placement, depth-of-engagement & citation-stance encoding, chronological timelines, and atomic quote-level Citation Ledgers.
-- **The Referee Cross-Entity Bridging Matrix:** Multi-entity intersection scoring (`entities_hit`, `balance_pct`, `relevance`) across your local SQLite corpus and live OpenAlex 250M+ works to locate papers bridging multiple thinkers, traditions, or subfields at once.
+- **The Referee — Schools of Thought & Cross-Entity Bridging (`School A × School B`):** Nested hierarchy of intellectual schools & sub-schools (`+N sub` descendant cones), per-thinker corpus coverage audits (`Works %`, `Citations %`, held gaps), and multi-school/multi-thinker/venue/topic cross-examination (`Distribution`, `Balance %`, `Relev.`, `MinW`, `Think.`, `Wrks`, side-by-side School Attribution Cards, thinker-level `Coverage Matrix`, and live OpenAlex 250M+ external bridging discovery).
 - **Cohorts & School Audits:** Test any intellectual tradition, school, or debate against an author's citation ledger — distinguishing engaged sources from uncited blind spots — with pair dossiers and synthesis memos.
 - **Hypothesis Falsification Lab & Claim Re-Reader:** Kill-switch ledger and passage-level claim auditor designed to stress-test arguments against held primary texts and surface counter-evidence early.
 - **Manuscript & Related-Work Studio:** Claim-to-evidence coverage matrix, citation blind-spot detector, adversarial review checklist, and verified LaTeX/BibTeX export.
 - **Live-Streaming Research Agent (`POST /api/chat/stream`):**
-  - Real-time SSE progress card with step-by-step execution timeline, elapsed timers, early interactive paper cards (`+ Save to Graph`), and streaming `RichMarkdown` with `\cite{bib_key}` pills.
+  - Real-time SSE progress card with aggregated web-verification counters, bounded timeouts, elapsed timers, early interactive paper cards (`+ Save to Graph`), self-hosted **KaTeX** LaTeX math (`$...$` / `$$...$$` / `\(...\)` / `\[...\]`), and **1-click inline citation PDF preview** (`\cite{bib_key}`, `arXiv:XXXX.XXXXX`, `DOI:...`, and paper/bridging cards via an SSRF-hardened same-origin PDF proxy drawer).
   - Multi-angle query planner + CS/scholarly OpenAlex (`relevance_score:desc`) + arXiv retrieval with global Prompt-Anchor & modality-aware reranking.
   - Runs sandboxed headless synthesis (`agy -p --output-format stream-json`, `--disable-slash-commands`, review permissions enforced) with optional Python SDK or deterministic graph-only mode.
 

@@ -1,26 +1,61 @@
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import { Check, Copy, FileText } from 'lucide-react';
+
+export interface InlineCitationRef {
+  kind: 'bib_key' | 'arxiv' | 'doi';
+  value: string;
+}
 
 interface Props {
   content: string;
   className?: string;
   compact?: boolean;
+  onPreviewCitation?: (ref: InlineCitationRef) => void;
 }
 
 /**
- * Replaces LaTeX `\cite{key1, key2}` spans with backtick-wrapped cite tokens
- * that our custom `code` renderer styles as sleek interactive cobalt citation pills.
+ * 1. Normalizes `\[...\]` -> `$$...$$` and `\(...\)` -> `$...$` outside fenced/inline code blocks
+ *    so KaTeX renders all standard LaTeX math notations seamlessly.
+ * 2. Replaces LaTeX `\cite{key1, key2}` spans with backtick-wrapped cite tokens styled as cobalt pills.
  */
-function preprocessCitations(md: string): string {
-  return (md || '').replace(/\\cite[tp]?\{([^}]+)\}/g, (_match, inner: string) => {
-    const keys = inner
-      .split(',')
-      .map((k) => k.trim())
-      .filter(Boolean);
-    return keys.map((k) => `\`cite:${k}\``).join(' ');
-  });
+function preprocessMarkdown(md: string): string {
+  const src = md || '';
+  // Split around fenced code blocks so we never mutate code samples
+  const parts = src.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part; // inside fenced code block
+      let out = part;
+      // Display math \[ ... \] -> $$ ... $$
+      out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n$$\n${inner.trim()}\n$$\n`);
+      // Inline math \( ... \) -> $...$
+      out = out.replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+      // Citations \cite{a, b} -> clickable cobalt cite pills
+      out = out.replace(/\\cite[tp]?\{([^}]+)\}/g, (_match, inner: string) => {
+        const keys = inner
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean);
+        return keys.map((k) => `\`cite:${k}\``).join(' ');
+      });
+      // Inline arXiv:2502.14258 (whether plain or already inside backticks) -> clickable arxiv pill
+      out = out.replace(/`?arXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)`?/gi, (_m, id: string) => `\`arxiv:${id}\``);
+      // Inline DOI: 10.xxxx/... (plain or backtick-wrapped, trimming trailing punctuation) -> clickable doi pill
+      out = out.replace(
+        /`?DOI:\s*(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)`?/gi,
+        (_m, doiRaw: string) => {
+          const clean = doiRaw.replace(/[.,;)\]]+$/, '');
+          const trail = doiRaw.slice(clean.length);
+          return `\`doi:${clean}\`${trail}`;
+        }
+      );
+      return out;
+    })
+    .join('');
 }
 
 const CodeBlock: React.FC<{ language?: string; text: string }> = ({ language, text }) => {
@@ -49,17 +84,18 @@ const CodeBlock: React.FC<{ language?: string; text: string }> = ({ language, te
   );
 };
 
-export const RichMarkdown: React.FC<Props> = ({ content, className = '', compact = false }) => {
-  const processed = preprocessCitations(content);
+export const RichMarkdown: React.FC<Props> = ({ content, className = '', compact = false, onPreviewCitation }) => {
+  const processed = preprocessMarkdown(content);
 
   return (
     <div
       className={`${
         compact ? 'text-[12.5px] leading-[1.6] space-y-2' : 'text-[13.5px] leading-[1.65] space-y-2.5'
-      } text-[#e6ebf3] break-words ${className}`}
+      } text-[#e6ebf3] break-words rich-md-katex ${className}`}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
           h1: ({ children }) => (
             <h1 className="text-[18px] font-semibold text-white tracking-tight pt-2 pb-1 border-b border-[#252d3e] mt-3 first:mt-0">
@@ -129,16 +165,39 @@ export const RichMarkdown: React.FC<Props> = ({ content, className = '', compact
             if (isBlock) {
               return <CodeBlock language={langMatch?.[1]} text={raw} />;
             }
-            if (raw.startsWith('cite:')) {
-              const bibKey = raw.slice(5);
+            const renderCitePill = (kind: InlineCitationRef['kind'], value: string, label: string, titleText: string) => {
+              const cls =
+                'inline-flex items-center gap-1 px-1.5 py-0.2 mx-0.5 rounded bg-[#182642] border border-[#32518a] text-[#93c5fd] hover:bg-[#223661] hover:text-white hover:border-[#5aa0ff] font-mono text-[11.5px] align-baseline transition-colors cursor-pointer';
+              if (onPreviewCitation) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onPreviewCitation({ kind, value })}
+                    title={`${titleText} — click for 1-click PDF preview`}
+                    className={cls}
+                  >
+                    <FileText className="w-2.5 h-2.5 shrink-0 opacity-85" />
+                    {label}
+                  </button>
+                );
+              }
               return (
-                <span
-                  title={`Citation key: \\cite{${bibKey}}`}
-                  className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded bg-[#182642] border border-[#32518a] text-[#93c5fd] font-mono text-[11.5px] align-baseline"
-                >
-                  {bibKey}
+                <span title={titleText} className={cls}>
+                  {label}
                 </span>
               );
+            };
+            if (raw.startsWith('cite:')) {
+              const bibKey = raw.slice(5);
+              return renderCitePill('bib_key', bibKey, bibKey, `Citation key: \\cite{${bibKey}}`);
+            }
+            if (raw.startsWith('arxiv:')) {
+              const axId = raw.slice(6);
+              return renderCitePill('arxiv', axId, `arXiv:${axId}`, `arXiv:${axId}`);
+            }
+            if (raw.startsWith('doi:')) {
+              const doiVal = raw.slice(4);
+              return renderCitePill('doi', doiVal, `DOI:${doiVal}`, `DOI ${doiVal}`);
             }
             return (
               <code className="px-1.5 py-0.5 rounded bg-[#181e2c] border border-[#2a3347] text-[#a5ccf8] font-mono text-[12px]">

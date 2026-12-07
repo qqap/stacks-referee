@@ -5,11 +5,63 @@ from typing import Any, Dict, List, Tuple
 from app.db import rebuild_fts
 
 
+def ensure_school_hierarchy(conn: sqlite3.Connection) -> None:
+    """
+    Idempotently establishes nested parent-child Schools of Thought trees
+    (supporting Morozov's hierarchical forest and `+N sub` descendant cones).
+    """
+    existing = {
+        r["slug"]: int(r["id"])
+        for r in conn.execute("SELECT id, slug FROM schools").fetchall()
+    }
+    if not existing:
+        return
+
+    umbrellas = [
+        (
+            "Sequence Architectures & Memory",
+            "sequence-architectures-memory",
+            "#6366f1",
+            "Sequence Modeling",
+            "Attention, State Spaces & Fast Weights",
+            "Umbrella tradition uniting structured state-space models, IO-aware attention, linear attention/fast-weight RNNs, and formal recall-expressivity theory.",
+            ["sub-quadratic-ssms", "io-aware-attention", "linear-attention-rnns", "recall-expressivity"],
+        ),
+        (
+            "Scaling, Routing & Deliberative Reasoning",
+            "scaling-routing-reasoning",
+            "#10b981",
+            "Scaling & Reasoning",
+            "Compute Allocation, Sparsity & Inference Search",
+            "Umbrella tradition spanning compute-optimal scaling laws, sparse conditional computation (MoE), and test-time deliberative reasoning.",
+            ["test-time-compute", "scaling-laws", "sparse-moe"],
+        ),
+    ]
+    for name, slug, color, disc, trad, desc, child_slugs in umbrellas:
+        if slug not in existing:
+            cur = conn.execute(
+                "INSERT INTO schools (name, slug, color, discipline, tradition, description, parent_id) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (name, slug, color, disc, trad, desc),
+            )
+            parent_id = int(cur.lastrowid)
+            existing[slug] = parent_id
+        else:
+            parent_id = existing[slug]
+        for cs in child_slugs:
+            if cs in existing:
+                conn.execute(
+                    "UPDATE schools SET parent_id = ? WHERE id = ? AND parent_id IS NULL",
+                    (parent_id, existing[cs]),
+                )
+
+
 def seed_if_empty(conn: sqlite3.Connection) -> bool:
     cnt = conn.execute("SELECT COUNT(*) AS c FROM thinkers").fetchone()["c"]
     if cnt > 0:
+        ensure_school_hierarchy(conn)
         return False
     seed_ml_corpus(conn)
+    ensure_school_hierarchy(conn)
     return True
 
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookMarked,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -10,8 +11,10 @@ import {
   Layers,
   ShieldCheck,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { api } from '../api';
+import { SchoolsCrossExam } from '../components/SchoolsCrossExam';
 import { BootstrapData } from '../types';
 
 interface Props {
@@ -35,6 +38,7 @@ export const RefereeWorkspace: React.FC<Props> = ({
   onChangeThinker,
   onRefreshBootstrap,
 }) => {
+  const [section, setSection] = useState<'schools' | 'thinkers'>('schools');
   const [hub, setHub] = useState<any | null>(null);
   const [tab, setTab] = useState<'cross' | 'works' | 'verification'>('cross');
   const [crossView, setCrossView] = useState<'setup' | 'list' | 'matrix'>('list');
@@ -183,6 +187,56 @@ export const RefereeWorkspace: React.FC<Props> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-5 py-4 space-y-4">
+      {/* Morozov Referee Sub-Nav: Schools of Thought | Thinkers (exact schools_3.jpg top bar!) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1f2430] pb-2.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSection('schools')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium transition-colors ${
+              section === 'schools'
+                ? 'bg-[#1f243d] border border-[#434e8c] text-white'
+                : 'text-[#9aa3b5] hover:text-white hover:bg-[#151923]'
+            }`}
+          >
+            <BookMarked className="w-3.5 h-3.5 text-[#818cf8]" />
+            Schools of Thought
+            <span className="px-1.5 py-0.2 rounded bg-[#141826] text-[10.5px] text-[#a5b4fc] tabular-nums">
+              {bootstrap.schools.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('thinkers')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium transition-colors ${
+              section === 'thinkers'
+                ? 'bg-[#1f243d] border border-[#434e8c] text-white'
+                : 'text-[#9aa3b5] hover:text-white hover:bg-[#151923]'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 text-[#60a5fa]" />
+            Thinkers
+            <span className="px-1.5 py-0.2 rounded bg-[#141826] text-[10.5px] text-[#93c5fd] tabular-nums">
+              {bootstrap.thinkers.length}
+            </span>
+          </button>
+        </div>
+        <div className="text-[11.5px] text-[#7c8599]">
+          Cross-examine citations across multi-thinker traditions (<strong className="text-[#cbd5e1]">School × School</strong>) or individual scholars
+        </div>
+      </div>
+
+      {section === 'schools' ? (
+        <SchoolsCrossExam
+          bootstrap={bootstrap}
+          onSelectThinker={(tid) => {
+            onChangeThinker(tid);
+            setSection('thinkers');
+          }}
+          onRefreshBootstrap={onRefreshBootstrap}
+        />
+      ) : (
+        <>
       {/* ================= REFEREE ENTITY HEADER (exact media_15–18!) ================= */}
       {hub && (
         <div className="space-y-3 border-b border-[#1f2430] pb-4">
@@ -1007,6 +1061,8 @@ export const RefereeWorkspace: React.FC<Props> = ({
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

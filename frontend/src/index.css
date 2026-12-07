@@ -80,3 +80,21 @@
   border: 1px solid rgba(85, 96, 118, 0.4);
   color: #8c96ab;
 }
+
+/* Crisp dark-theme KaTeX typography & display-block scrolling */
+.rich-md-katex .katex {
+  font-size: 1.04em;
+  color: #f1f5fb;
+}
+.rich-md-katex .katex-display {
+  margin: 0.85rem 0;
+  padding: 0.75rem 1rem;
+  background: #0c0f16;
+  border: 1px solid #232b3d;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.rich-md-katex .katex-display > .katex {
+  color: #f8fafc;
+}

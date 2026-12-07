@@ -9,6 +9,7 @@ import {
   Clock,
   Compass,
   ExternalLink,
+  FileText,
   Flame,
   GitCompare,
   Globe,
@@ -23,6 +24,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { CitationPreviewRequest, PaperPdfPreviewDrawer } from '../components/PaperPdfPreviewDrawer';
 import { RichMarkdown } from '../components/RichMarkdown';
 
 interface Props {
@@ -103,6 +105,7 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
   const [liveScholar, setLiveScholar] = useState(true);
   const [busy, setBusy] = useState(false);
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({});
+  const [pdfPreview, setPdfPreview] = useState<CitationPreviewRequest | null>(null);
   const [err, setErr] = useState('');
 
   // Real-time streaming & step progress state
@@ -234,6 +237,12 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
       );
 
       if (completedMessage) {
+        // Normalize any legacy persisted steps so zero completed messages ever render a spinning loader
+        if (completedMessage.evidence?.steps) {
+          completedMessage.evidence.steps = completedMessage.evidence.steps.map((s: LiveStep) =>
+            s.status === 'running' ? { ...s, status: 'done' } : s
+          );
+        }
         setMessages((prev) => [...prev, completedMessage]);
       }
     } catch (e: any) {
@@ -304,7 +313,14 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
                     {p.title} <span className="text-[#7c8599]">({p.year})</span>
                   </div>
                   <div className="flex items-center justify-between text-[10.5px] text-[#8b94a6]">
-                    <span className="font-mono text-[#7ab3ff]">\cite{"{"}{p.bib_key}{"}"}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPdfPreview({ kind: 'bib_key', value: p.bib_key, title: p.title, paper: p })}
+                      className="inline-flex items-center gap-1 font-mono text-[#7ab3ff] hover:text-white"
+                      title="Click for 1-click PDF preview"
+                    >
+                      <FileText className="w-3 h-3" /> \cite{"{"}{p.bib_key}{"}"}
+                    </button>
                     <span className="tabular-nums">
                       <strong className="text-[#4ade80]">{p.entities_hit}/{p.entities_total}</strong> · Bal {p.balance_pct}% · Rel {p.relevance}
                     </span>
@@ -347,14 +363,28 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
                           {(lp.authors || []).slice(0, 3).join(', ')} · {lp.venue} · {lp.citation_count?.toLocaleString() || 0} cites
                         </div>
                       </div>
-                      <div className="flex items-center justify-between pt-1">
-                        {lp.url ? (
-                          <a href={lp.url} target="_blank" rel="noreferrer" className="text-[10.5px] text-[#7ab3ff] hover:underline inline-flex items-center gap-0.5">
-                            {lp.source} <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
-                        ) : (
-                          <span />
-                        )}
+                      <div className="flex items-center justify-between pt-1 gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPdfPreview({
+                                kind: lp.arxiv_id ? 'arxiv' : lp.doi ? 'doi' : 'paper',
+                                value: lp.arxiv_id || lp.doi || lp.title,
+                                title: lp.title,
+                                paper: lp,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#18243b] border border-[#2d4575] text-[#93c5fd] hover:text-white text-[10.5px] font-medium"
+                          >
+                            <FileText className="w-3 h-3" /> Preview PDF
+                          </button>
+                          {lp.url && (
+                            <a href={lp.url} target="_blank" rel="noreferrer" className="text-[10.5px] text-[#7ab3ff] hover:underline inline-flex items-center gap-0.5">
+                              {lp.source} <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
+                        </div>
                         {savedBib ? (
                           <span className="inline-flex items-center gap-1 text-[10.5px] text-[#4ade80] font-mono">
                             <Check className="w-3 h-3" /> saved ({savedBib})
@@ -600,8 +630,11 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
                     </details>
                   )}
 
-                  {/* Grounded AI / Graph answer (Rich Markdown + GFM tables + \cite{} pills) */}
-                  <RichMarkdown content={m.content} />
+                  {/* Grounded AI / Graph answer (Rich Markdown + KaTeX + 1-click PDF citation pills) */}
+                  <RichMarkdown
+                    content={m.content}
+                    onPreviewCitation={(ref) => setPdfPreview({ kind: ref.kind, value: ref.value })}
+                  />
 
                   {/* Interactive Graph Evidence Cards */}
                   {renderEvidenceCards(m.evidence)}
@@ -708,10 +741,13 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Live token-by-token streaming response (Rich Markdown!) */}
+            {/* Live token-by-token streaming response (Rich Markdown + KaTeX!) */}
             {liveText && (
               <div className="pt-2 border-t border-[#1d2331]">
-                <RichMarkdown content={liveText} />
+                <RichMarkdown
+                  content={liveText}
+                  onPreviewCitation={(ref) => setPdfPreview({ kind: ref.kind, value: ref.value })}
+                />
                 <span className="inline-block w-1.5 h-3.5 bg-[#5aa0ff] ml-0.5 mt-1 animate-pulse align-middle" />
               </div>
             )}
@@ -749,6 +785,12 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
           <Send className="w-4 h-4" /> Ask Graph
         </button>
       </form>
+
+      <PaperPdfPreviewDrawer
+        request={pdfPreview}
+        onClose={() => setPdfPreview(null)}
+        onSaved={onRefreshBootstrap}
+      />
     </div>
   );
 };

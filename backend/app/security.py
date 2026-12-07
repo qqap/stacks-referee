@@ -47,6 +47,8 @@ APP_CSP = (
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
+    "frame-src 'self' blob:; "
+    "object-src 'self' blob:; "
     "base-uri 'none'; "
     "frame-ancestors 'none'; "
     "form-action 'self'"
@@ -61,6 +63,30 @@ ALLOWED_ACADEMIC_HOSTS = frozenset({
     "arxiv.org",
     "api.semanticscholar.org",
 })
+
+ALLOWED_PDF_PREVIEW_HOSTS = frozenset({
+    "arxiv.org",
+    "export.arxiv.org",
+    "aclanthology.org",
+    "openreview.net",
+    "proceedings.mlr.press",
+    "ojs.aaai.org",
+    "cdn.aaai.org",
+    "proceedings.neurips.cc",
+    "papers.nips.cc",
+    "direct.mit.edu",
+    "jmlr.org",
+})
+
+
+def assert_allowed_pdf_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url)
+    if parsed.scheme != "https":
+        raise ValueError("Only HTTPS academic PDF endpoints are allowed")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_PDF_PREVIEW_HOSTS:
+        raise ValueError(f"Blocked PDF preview host: {host}")
+    return raw_url
 
 JwksFetcher = Callable[[str], Awaitable[List[Dict[str, Any]]]]
 
@@ -276,6 +302,9 @@ def apply_security_headers(response: Response, include_csp: bool = False) -> Res
     ctype = (response.headers.get("content-type") or "").lower()
     for k, v in SECURITY_HEADERS.items():
         response.headers[k] = v
+    if "application/pdf" in ctype:
+        # Allow our own same-origin SPA iframe to preview PDFs inline while still blocking cross-origin framing
+        response.headers["x-frame-options"] = "SAMEORIGIN"
     if "text/event-stream" in ctype:
         response.headers["cache-control"] = "private, no-cache, no-store"
         response.headers["x-accel-buffering"] = "no"

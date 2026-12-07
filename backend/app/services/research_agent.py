@@ -1166,7 +1166,13 @@ async def run_graph_research_chat(
             if ax_terms:
                 tasks.append(search_arxiv_live(aq_str, 5, terms_override=ax_terms))
                 meta.append(("ax", f"arxiv_{idx}"))
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=16.0,
+            )
+        except asyncio.TimeoutError:
+            results = []
         cands: List[Dict[str, Any]] = []
         oa_cnt = 0
         ax_cnt = 0
@@ -1430,10 +1436,22 @@ async def stream_graph_research_chat(
     )
     wants_live = include_live_scholar and mode in {"scholar", "bridging", "auto"}
 
-    # Optional multi-angle query planning (fast gemini-4-carbon-low when live scholar is enabled)
+    # Optional multi-angle query planning (fast gemini-4-carbon-low with hard 18s ceiling)
     scholar_plan: Dict[str, Any] = {"queries": [], "arxiv_queries": [], "exclude_terms": [], "planned_by": "skipped"}
     if wants_live:
-        scholar_plan = await plan_academic_queries_llm(prompt, matched_thinkers, use_llm=use_llm)
+        try:
+            scholar_plan = await asyncio.wait_for(
+                plan_academic_queries_llm(prompt, matched_thinkers, use_llm=use_llm),
+                timeout=18.0,
+            )
+        except Exception:
+            hq = build_academic_queries(prompt, matched_thinkers)
+            scholar_plan = {
+                "queries": [q for q in [hq["oa_primary"], hq["oa_secondary"]] if q],
+                "arxiv_queries": [" ".join(hq["arxiv_terms"][:3])] if hq["arxiv_terms"] else [],
+                "exclude_terms": [m for m in _DEFAULT_OFF_MODALITIES if m not in low],
+                "planned_by": "heuristic-timeout-fallback",
+            }
 
     route_parts = [f"mode={mode}"]
     if matched_thinkers:
@@ -1612,7 +1630,13 @@ async def stream_graph_research_chat(
             tasks.append(live_openalex_bridging([t["name"] for t in matched_thinkers[:3]]))
             task_meta.append(("bridge", "bridge"))
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=16.0,
+            )
+        except asyncio.TimeoutError:
+            results = []
         for (kind, facet_id), res_item in zip(task_meta, results):
             if kind == "oa" and isinstance(res_item, list):
                 oa_raw_count += len(res_item)
@@ -1705,7 +1729,7 @@ async def stream_graph_research_chat(
             "2. You SHOULD proactively run 3-6 targeted `search_web` queries (prioritizing arxiv.org and peer-reviewed conferences/journals from 2024-2026) "
             "to uncover cutting-edge mechanistic interpretability, representation/weight geometry, editing/adaptation, and negative-result papers "
             "beyond what OpenAlex already returned below — verify exact paper titles, authors, years, venues/arXiv IDs, and concrete metrics.\n"
-            "3. Ground EVERY citation, number, and claim strictly in retrieved OpenAlex/arXiv evidence or verified search_web results — NEVER invent papers, arXiv IDs, or metrics.\n"
+            "3. Ground EVERY citation, number, and claim strictly in retrieved OpenAlex/arXiv evidence or verified search_web results — NEVER invent papers, arXiv IDs, or metrics. Whenever a verified paper has an arXiv ID or DOI (or local `\\cite{bib_key}`), include it inline as `arXiv:XXXX.XXXXX` or `DOI: 10.xxxx/...` so the user gets 1-click inline PDF preview pills directly inside your text.\n"
             "4. IGNORE unrelated local SQLite corpus entries (`local_papers`, `hypotheses`, `blind_spots`) if they come from a different subfield; only cite local `\\cite{bib_key}` papers when they genuinely connect.\n"
             "5. Structure your answer with high-signal scientific rigor:\n"
             "   - **Critical Assessment & Causal Decomposition** (directly test whether the user's premise conflates distinct mechanisms)\n"
@@ -1713,7 +1737,7 @@ async def stream_graph_research_chat(
             "   - **Empirical Failure Modes vs. What Actually Works** (clean comparison table across paradigms and baselines)\n"
             "   - **Falsifiable Research Directions & Kill Criteria**\n"
             "   - **Key Papers to Ingest Next** (curated high-signal list with exact title, author, year/venue, and why it matters)\n"
-            "6. Formatting: Write clean GitHub-Flavored Markdown. Use clean Unicode inline notation (`→`, `⇒`, `O(1)`, `ΔW`, `≈`, `∩`, `≠`) instead of raw `$...$` LaTeX math delimiters so every symbol renders cleanly.\n\n"
+            "6. Formatting: Write clean GitHub-Flavored Markdown with standard LaTeX math rendered by KaTeX (`$...$` for inline math like `$W' = W + \\Delta W$` or `$\\mathcal{O}(1)$`, and `$$...$$` on its own line for display equations). Escape literal currency dollars as `\\$`.\n\n"
             f"{history_block}"
             f"RESEARCH QUESTION:\n{prompt}\n\n"
             f"RETRIEVED GRAPH & MULTI-ANGLE LIVE SCHOLAR EVIDENCE:\n{evidence_json}"
@@ -1739,10 +1763,16 @@ async def stream_graph_research_chat(
         streamed_thoughts: List[str] = []
         final_result: Optional[Dict[str, Any]] = None
         first_token_seen = False
+        web_started: set[int] = set()
+        web_done: set[int] = set()
+        llm_deadline = time.monotonic() + 195.0
 
         try:
             assert proc.stdout is not None
             while True:
+                if time.monotonic() > llm_deadline:
+                    yield make_step("llm", f"Synthesize with {cli_slug} (Antigravity Credits)", "error", "Timed out after 195s")
+                    break
                 try:
                     line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=2.0)
                 except asyncio.TimeoutError:
@@ -1770,6 +1800,8 @@ async def stream_graph_research_chat(
                 if ev_name == "step_update":
                     su = evt.get("step_update") or {}
                     st_type = str(su.get("step_type") or "")
+                    st_state = str(su.get("state") or "").upper()
+                    is_terminal = st_state in {"DONE", "COMPLETED", "FINISHED", "ERROR", "FAILED", "CANCELLED"}
                     td = su.get("text_delta")
                     th = su.get("thinking_delta") or su.get("thought_delta")
                     if th:
@@ -1778,22 +1810,44 @@ async def stream_graph_research_chat(
                     if td:
                         if not first_token_seen:
                             first_token_seen = True
+                            # Auto-close web verification step as soon as synthesis streaming starts!
+                            if web_started:
+                                web_done.update(web_started)
+                                yield make_step(
+                                    "web_verify",
+                                    "Verify recent literature via web search",
+                                    "done",
+                                    f"{len(web_done)} web literature lookups completed",
+                                )
                             yield make_step("llm", f"Synthesize with {cli_slug} (Antigravity Credits)", "running", "Streaming grounded response…")
                         streamed_chunks.append(str(td))
                         yield {"type": "text_delta", "delta": str(td)}
                     elif st_type and st_type not in {"user_input", "agent_response"}:
                         tool_nm = str(su.get("tool_name") or "").strip()
-                        step_title = (
-                            "Deep literature verification (web search)"
-                            if tool_nm == "search_web"
-                            else f"Agent reasoning: {tool_nm or st_type.replace('_', ' ')}"
-                        )
-                        yield make_step(
-                            f"agy_{su.get('step_index', 0)}",
-                            step_title,
-                            "done" if su.get("state") == "DONE" else "running",
-                            tool_nm or str(su.get("state") or ""),
-                        )
+                        sidx = int(su.get("step_index") or 0)
+                        if tool_nm == "search_web":
+                            web_started.add(sidx)
+                            if is_terminal:
+                                web_done.add(sidx)
+                            in_flight = max(0, len(web_started - web_done))
+                            detail_txt = (
+                                f"{len(web_done)} completed · {in_flight} running…"
+                                if in_flight > 0
+                                else f"{len(web_done)} web literature lookups completed"
+                            )
+                            yield make_step(
+                                "web_verify",
+                                "Verify recent literature via web search",
+                                "running" if in_flight > 0 else "done",
+                                detail_txt,
+                            )
+                        elif tool_nm:
+                            yield make_step(
+                                f"agy_{sidx}",
+                                f"Agent tool: {tool_nm}",
+                                "done" if is_terminal else "running",
+                                st_state.lower() or "running",
+                            )
                 elif ev_name == "result":
                     final_result = evt.get("result") or {}
 
@@ -1804,6 +1858,19 @@ async def stream_graph_research_chat(
                     proc.kill()
                 except Exception:
                     pass
+
+        # Guarantee ZERO steps are ever left stuck as "running" once synthesis ends!
+        if web_started and len(web_done) < len(web_started):
+            web_done.update(web_started)
+            yield make_step(
+                "web_verify",
+                "Verify recent literature via web search",
+                "done",
+                f"{len(web_done)} web literature lookups completed",
+            )
+        for s_item in steps_log:
+            if s_item["id"] != "llm" and s_item["status"] == "running":
+                s_item["status"] = "done"
 
         joined_stream = "".join(streamed_chunks).strip()
         final_resp = str((final_result or {}).get("response") or "").strip() or joined_stream

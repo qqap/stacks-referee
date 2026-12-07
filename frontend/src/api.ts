@@ -40,6 +40,14 @@ export const api = {
     return req(`/api/works?${sp.toString()}`);
   },
   getWork: (id: number) => req(`/api/works/${id}`),
+  resolveCitation: (params: { bib_key?: string; work_id?: number; arxiv_id?: string; doi?: string; title?: string }) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') sp.set(k, String(v));
+    });
+    return req(`/api/works/resolve-citation?${sp.toString()}`);
+  },
+  withBase: (path: string) => (path.startsWith('http') ? path : `${BASE}${path}`),
   toggleStar: (id: number) => req(`/api/works/${id}/star`, { method: 'POST' }),
 
   getThinkerProfile: (id: number) => req(`/api/thinkers/${id}/profile`),
@@ -101,9 +109,27 @@ export const api = {
     req(`/api/bundles/${bundleId}/items/${itemId}`, { method: 'DELETE' }),
   exportBundle: (bundleId: number) => req(`/api/bundles/${bundleId}/export`),
 
-  // Referee
+  // Referee & Schools of Thought
   getRefereeHub: (thinkerId: number) => req(`/api/referee/thinkers/${thinkerId}`),
+  listSchoolsForest: () => req('/api/referee/schools'),
+  getSchoolDetail: (schoolId: number, includeSubschools = true) =>
+    req(`/api/referee/schools/${schoolId}?include_subschools=${includeSubschools ? 'true' : 'false'}`),
+  createSchool: (body: {
+    name: string;
+    description?: string;
+    discipline?: string;
+    tradition?: string;
+    color?: string;
+    parent_id?: number | null;
+    thinker_ids?: number[];
+  }) => req('/api/referee/schools', { method: 'POST', body: JSON.stringify(body) }),
+  updateSchool: (schoolId: number, body: any) =>
+    req(`/api/referee/schools/${schoolId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  patchSchoolMember: (schoolId: number, body: { thinker_id: number; action: 'add' | 'remove'; circle?: string }) =>
+    req(`/api/referee/schools/${schoolId}/members`, { method: 'POST', body: JSON.stringify(body) }),
   crossAnalysis: (body: any) => req('/api/referee/cross-analysis', { method: 'POST', body: JSON.stringify(body) }),
+  liveSchoolCross: (body: { school_ids?: number[]; school_cone_ids?: number[]; entity_ids?: number[] }) =>
+    req('/api/referee/cross-schools/live', { method: 'POST', body: JSON.stringify(body) }),
   researchTriage: (body: { research_question: string; work_ids: number[]; bundle_id?: number | null }) =>
     req('/api/referee/triage', { method: 'POST', body: JSON.stringify(body) }),
   verificationAudit: () => req('/api/referee/verification'),
@@ -227,25 +253,32 @@ export const api = {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
+    const flushBlock = (block: string) => {
+      for (const rawLine of block.split('\n')) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        try {
+          onEvent(JSON.parse(payload));
+        } catch {
+          // ignore partial heartbeat/comment
+        }
+      }
+    };
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      if (done) {
+        buf += decoder.decode();
+        if (buf.trim()) flushBlock(buf.replace(/\r\n/g, '\n'));
+        break;
+      }
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
       let sepIdx: number;
       while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
         const block = buf.slice(0, sepIdx);
         buf = buf.slice(sepIdx + 2);
-        for (const rawLine of block.split('\n')) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload) continue;
-          try {
-            onEvent(JSON.parse(payload));
-          } catch {
-            // ignore partial heartbeat/comment
-          }
-        }
+        flushBlock(block);
       }
     }
   },

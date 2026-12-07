@@ -31,7 +31,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export const APP_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 export const MAX_MUTATION_BYTES = 256 * 1024; // 256 KiB hard ceiling
 
@@ -231,6 +231,9 @@ export function withSecurityHeaders(res: Response, includeCsp = false): Response
   const ctype = (headers.get("content-type") || "").toLowerCase();
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
     headers.set(k, v);
+  }
+  if (ctype.includes("application/pdf")) {
+    headers.set("x-frame-options", "SAMEORIGIN");
   }
   if (ctype.includes("text/event-stream")) {
     headers.set("cache-control", "private, no-cache, no-store");
