@@ -55,13 +55,218 @@ def ensure_school_hierarchy(conn: sqlite3.Connection) -> None:
                 )
 
 
+def ensure_monograph_draft(conn: sqlite3.Connection) -> None:
+    """
+    Idempotently seeds a rich 12-chapter scholarly monograph draft (across Parts I–IV,
+    with inline prose mentions, proper introductions, intentional unintroduced names,
+    and LaTeX footnotes) so the Manuscript Citations Map (`Map / By person / By chapter`)
+    demonstrates real multi-chapter auditing immediately.
+    """
+    title = "State, Memory, and Computation: Sequence Architectures, Scaling & Deliberative Reasoning"
+    exists = conn.execute("SELECT id FROM iclr_drafts WHERE title = ?", (title,)).fetchone()
+    if exists:
+        return
+
+    sections = [
+        {
+            "id": "ch1",
+            "part": "PART I",
+            "short_label": "Intro·1",
+            "title": "Introduction and Chapter 1: The Memory Bottleneck",
+            "content": (
+                "Modern sequence modeling sits atop a fault line between exact non-parametric retrieval and fixed-size compressed state. "
+                "Tri Dao, a computer scientist at Princeton and Together AI, reshaped the systems frontier with FlashAttention (2022), proving that IO-aware SRAM tiling eliminates quadratic HBM reads without sacrificing exact softmax attention \\cite{dao2022flashattention}. "
+                "In parallel, Albert Gu, a researcher at Carnegie Mellon University, pioneered continuous-time structured state-space models from HiPPO through S4 and Mamba (2023) \\cite{gu2022s4,gu2023mamba}. "
+                "When Tri Dao and Albert Gu later unified both lineages through State-Space Duality in Mamba-2 (2024), the debate shifted from raw FLOPs to what fixed-dimensional recurrent states can remember \\cite{dao2024mamba2}. "
+                "Meanwhile, Christopher Ré, a Stanford professor leading Hazy Research, framed architecture design as systems-plus-theory co-design. "
+                "Even industry executives noticed: Jensen Huang, the CEO of Nvidia, repeatedly tied datacenter memory bandwidth to long-context inference economics, while Sam Altman claimed context lengths would soon reach millions of tokens. "
+                "Dao returns to the memory hierarchy throughout this monograph, whereas Gu focuses on continuous-time discretization and selective gating. "
+                "Early critiques from Gary Marcus, a cognitive scientist and AI skeptic, argued that neither attention nor recurrence resolves systematic generalization.\\footnote{See also Ashish Vaswani et al. (2017) \\cite{vaswani2017attention} and Yoshua Bengio's foundational 2015 alignment formulation \\cite{bahdanau2015nmt}. Early cybernetic framing traces back to Norbert Wiener and Claude Shannon's 1948 channel capacity bounds.}"
+            ),
+        },
+        {
+            "id": "ch2",
+            "part": "PART I",
+            "short_label": "Ch 2",
+            "title": "Chapter 2: Attention, IO Complexity & Hardware Co-Design",
+            "content": (
+                "Attention's dominance was never purely representational; it was also hardware-aligned. "
+                "Noam Shazeer, co-inventor of the Transformer and Multi-Query Attention at Google, demonstrated that KV-cache memory bandwidth dominates autoregressive decoding latency \\cite{shazeer2019mqa}. "
+                "Tri Dao extended this observation across FlashAttention-2 and FlashAttention-3, exploiting Hopper WarpGroup asynchronous pipelines \\cite{dao2023flashattention2}. "
+                "Markus Rabe, a researcher at Google, had earlier proved in Self-Attention Does Not Need O(n^2) Memory (2021) that lazy softmax chunking bounds memory usage \\cite{rabe2021selfattention}. "
+                "Schmidhuber nonetheless insisted that linear fast-weight programmers anticipated attention decades earlier. "
+                "Dao and Shazeer converge on hardware utilization as the decisive constraint, while Christopher Ré emphasizes co-designing operators with compilers.\\footnote{For early memory-chunking analysis see Markus Rabe and Charles Staats (2021); compare Jensen Huang's H100/B200 keynote disclosures on HBM3e bandwidth and Dylan Patel's hardware utilization teardowns.}"
+            ),
+        },
+        {
+            "id": "ch3",
+            "part": "PART I",
+            "short_label": "Ch 3",
+            "title": "Chapter 3: State-Space Duality & Selective Recurrence",
+            "content": (
+                "If FlashAttention rescued quadratic attention on GPUs, Albert Gu's structured state spaces questioned whether quadratic mixing was necessary at all. "
+                "Starting from HiPPO polynomial projections, Albert Gu and Tri Dao showed in Mamba (2023) that input-dependent selection unlocks language modeling parity with Transformers on perplexity \\cite{gu2023mamba}. "
+                "In Mamba-2 (2024), Tri Dao and Albert Gu established that semi-separable structured matrices are mathematically dual to masked linear attention \\cite{dao2024mamba2}. "
+                "Yet Yoshua Bengio, a pioneer of neural sequence alignment, had long warned that fixed-size bottlenecks lose sharp long-range dependencies. "
+                "Dao's SSD kernel turns recurrence into matrix multiplications on Tensor Cores, while Gu analyzes eigenvalue stability across long horizons. "
+                "LeCun argued in public talks that autoregressive token prediction itself misses world-model state.\\footnote{See Sepp Hochreiter (1997) on vanishing gradients and Albert Gu's doctoral dissertation on continuous-time state spaces; see also Christopher Ré and Tri Dao's H3 precursor.}"
+            ),
+        },
+        {
+            "id": "ch4",
+            "part": "PART II",
+            "short_label": "Ch 4",
+            "title": "Chapter 4: Fast Weights, Linear Attention & The Delta Rule",
+            "content": (
+                "Parallel to state spaces, a second tradition revived associative fast-weight memories. "
+                "Imanol Schlag, a researcher studying fast-weight programmers, showed in Linear Transformers Are Secretly Fast Weight Programmers (2021) that additive linear attention saturates its associative matrix and needs delta-rule error correction \\cite{schlag2021linear}. "
+                "Building directly on Schlag's insight, Songlin Yang, a researcher at MIT working on hardware-efficient linear transformers, introduced Gated Linear Attention (2024) and Gated Delta Networks (2025) \\cite{yang2024gla,yang2025gateddeltanet}. "
+                "Songlin Yang combined Albert Gu and Tri Dao's Mamba-2 decay gate with Imanol Schlag's Householder delta update, achieving sharper memory overwrite. "
+                "Riccardo Grazzi, a theorist studying state-tracking expressivity, proved in 2025 that permitting negative eigenvalues in diagonal recurrences unlocks parity and regular-language tracking \\cite{grazzi2025negative}. "
+                "Yang's kernels run in chunkwise parallel form, while Schlag's memory capacity analysis clarifies why un-gated sums blur keys.\\footnote{For historical lineage see Jürgen Schmidhuber (1992) on fast weight controllers and Frank Rosenblatt's early associative memory models; see also Tri Dao's comparison in Mamba-2 Section 7.}"
+            ),
+        },
+        {
+            "id": "ch5",
+            "part": "PART II",
+            "short_label": "Ch 5",
+            "title": "Chapter 5: The Copying Bound & Recall-Throughput Tradeoffs",
+            "content": (
+                "The honeymoon for pure linear-time architectures ended when formal lower bounds met real retrieval benchmarks. "
+                "Samy Jelassi, a theorist at Harvard, proved in Repeat After Me (2024) an information-theoretic Omega(L) state-size lower bound for arbitrary string copying in fixed-state models \\cite{jelassi2024repeat}. "
+                "Simultaneously, Simran Arora, a Stanford researcher in Christopher Ré's Hazy Research group, published Zoology (2024) and Based (2024), demonstrating a sharp 22 to 38 point associative recall gap between pure SSMs and attention \\cite{arora2024zoology,arora2024based}. "
+                "Roger Waleffe, an engineer at Nvidia, corroborated Simran Arora and Samy Jelassi at 8B scale: pure Mamba-2 drops over 15 percent on extractive QA while a 1:7 Mamba-2-Hybrid recovers full Transformer quality \\cite{waleffe2024empirical}. "
+                "Dao and Gu subsequently endorsed hybrid attention-SSM mixtures, while Songlin Yang showed that Gated DeltaNet narrows but does not eliminate Jelassi's worst-case bound.\\footnote{Compare Claude Shannon's source-coding lower bound with Samy Jelassi's communication-complexity reduction; see also Simran Arora's multi-query associative recall (MQAR) synthetic suite and Christopher Ré's Pareto analysis.}"
+            ),
+        },
+        {
+            "id": "ch6",
+            "part": "PART II",
+            "short_label": "Ch 6",
+            "title": "Chapter 6: Test-Time Memorization & Hybrid Compression",
+            "content": (
+                "If fixed linear states hit Samy Jelassi's copying wall and full KV-caches explode memory, can models learn to memorize selectively at test time? "
+                "Ali Behrouz, a researcher at Google Research, proposed Titans (2025), updating a deep neural long-term memory module via a gradient-based surprise metric \\cite{behrouz2024titans}. "
+                "In parallel, Xin Dong, an Nvidia researcher, introduced Hymba (2025), fusing attention and SSM heads in parallel within each layer alongside static cross-layer KV sharing \\cite{dong2025hymba}. "
+                "Ali Behrouz draws explicitly on Imanol Schlag's fast weights and Albert Gu's selective gating, while Xin Dong extends Roger Waleffe's empirical hybrid recipe. "
+                "Simran Arora's recall-throughput Pareto frontier provides the yardstick for both Titans and Hymba. "
+                "Bender and Gebru questioned whether scaling context windows merely amplifies ungrounded regurgitation.\\footnote{See also Tri Dao and Albert Gu's discussion of hybrid architectures; compare Songlin Yang's Gated DeltaNet-H1 hybrid against Xin Dong's Hymba-1.5B ablations.}"
+            ),
+        },
+        {
+            "id": "ch7",
+            "part": "PART III",
+            "short_label": "Ch 7",
+            "title": "Chapter 7: Scaling Laws & Compute-Optimal Frontiers",
+            "content": (
+                "Architectural debates unfold inside the broader political economy of pretraining scaling laws. "
+                "Jared Kaplan, a physicist and co-founder of Anthropic, established power-law scaling relations across parameters, data, and compute in 2020 \\cite{kaplan2020scaling}. "
+                "Two years later, Jordan Hoffmann, a researcher at DeepMind, revised Jared Kaplan's allocation in the Chinchilla scaling study (2022), proving that tokens must scale equally with parameter count \\cite{hoffmann2022chinchilla}. "
+                "Dario Amodei, co-founder and CEO of Anthropic, treated these smooth power laws as strategic planning instruments for frontier clusters. "
+                "Both Tri Dao and Albert Gu benchmarked Mamba against Chinchilla-optimal Transformers from Jordan Hoffmann's regime. "
+                "Meanwhile, Rylan Schaeffer, a Stanford researcher, challenged the narrative of sudden capability jumps in Are Emergent Abilities of Large Language Models a Mirage? (2023), showing sharp metric artifacts \\cite{schaeffer2023mirage}.\\footnote{See Jared Kaplan et al. (2020), Jordan Hoffmann et al. (2022), and Geoffrey Hinton's historical reflections on scale; compare Sam Altman and Dario Amodei's public essays on compute scaling.}"
+            ),
+        },
+        {
+            "id": "ch8",
+            "part": "PART III",
+            "short_label": "Ch 8",
+            "title": "Chapter 8: Sparse Routing & Conditional Computation",
+            "content": (
+                "When dense pretraining hits power and memory walls, sparse Mixture-of-Experts decouples parameter capacity from per-token FLOPs. "
+                "Noam Shazeer pioneered Sparsely-Gated MoE (2017), showing that top-k routing scales model capacity by orders of magnitude \\cite{shazeer2017moe}. "
+                "William Fedus, a researcher at Google Brain, simplified Noam Shazeer's routing into Switch Transformers (2022) with top-1 dispatch and load-balancing losses \\cite{fedus2022switch}. "
+                "More recently, Damai Dai, a researcher at DeepSeek-AI, introduced DeepSeekMoE (2024), combining fine-grained expert segmentation with always-active shared experts \\cite{dai2024deepseekmoe}. "
+                "William Fedus and Noam Shazeer focused on all-to-all communication bottlenecks, whereas Damai Dai emphasized expert specialization and knowledge deduplication. "
+                "Hassabis praised sparse conditional routing as closer to modular biological specialization.\\footnote{Compare Noam Shazeer's Switch/GShard routing with Damai Dai's DeepSeek-V3 auxiliary-loss-free load balancing and Tri Dao's fused MoE kernels.}"
+            ),
+        },
+        {
+            "id": "ch9",
+            "part": "PART III",
+            "short_label": "Ch 9",
+            "title": "Chapter 9: Test-Time Compute & Deliberative Reasoning",
+            "content": (
+                "As pretraining data exhausts high-quality corpora, the frontier has pivoted toward inference-time search and verification. "
+                "Jason Wei, a researcher at Google Brain and OpenAI, catalyzed this shift by demonstrating Chain-of-Thought prompting (2022) \\cite{wei2022cot}. "
+                "Hunter Lightman, a researcher at OpenAI, followed with Let's Verify Step by Step (2024), arguing that process reward models outperform outcome supervision on multi-step mathematics \\cite{lightman2024prm}. "
+                "Charlie Snell, a researcher at UC Berkeley, quantified the trade-off in Scaling LLM Test-Time Compute Optimally (2025), proving that test-time search can beat a 14x larger model on hard reasoning tasks \\cite{snell2025testtime}. "
+                "Yet Daya Guo, a lead researcher at DeepSeek-AI, demonstrated in DeepSeek-R1 (2025) that pure rule-based outcome RL (GRPO) induces emergent self-verification without fragile step-level PRMs \\cite{guo2025r1}. "
+                "Charlie Snell and Hunter Lightman therefore represent verifier-guided search, while Daya Guo and Jason Wei frame long-horizon latent reasoning traces.\\footnote{See also Rylan Schaeffer on evaluation metrics in reasoning benchmarks and Jared Kaplan's scaling analogies for inference compute.}"
+            ),
+        },
+        {
+            "id": "ch10",
+            "part": "PART IV",
+            "short_label": "Ch 10",
+            "title": "Chapter 10: Mechanistic Interpretability & Induction Circuits",
+            "content": (
+                "How do attention layers, state spaces, and reasoning models actually implement retrieval inside their weights? "
+                "Chris Olah, co-founder of Anthropic's interpretability team, identified induction heads (2022) as the core two-layer attention circuit driving in-context learning \\cite{olsson2022induction}. "
+                "Neel Nanda, a researcher leading mechanistic interpretability work at Google DeepMind, developed progress measures for grokking (2023), tracking discrete Fourier circuits emerging smoothly beneath flat test loss \\cite{nanda2023grokking}. "
+                "Applying Chris Olah and Neel Nanda's causal patching toolkit to hybrid architectures, researchers uncovered that induction circuits split into local convolutional prefix matchers and sparse exact copy heads \\cite{liu2025hybridcircuits}. "
+                "Simran Arora's Zoology diagnostics directly mirror Chris Olah's induction-head hypothesis, while Rylan Schaeffer's smooth-progress critique echoes Neel Nanda's continuous circuit metrics.\\footnote{See Chris Olah on superposition and sparse autoencoders; compare Samy Jelassi's two-layer Transformer copying construction with induction heads.}"
+            ),
+        },
+        {
+            "id": "ch11",
+            "part": "PART IV",
+            "short_label": "Ch 11",
+            "title": "Chapter 11: Synthesis — Hybrids, Verification & Limits",
+            "content": (
+                "Bringing the four strands together reveals an architectural convergence. "
+                "Tri Dao and Albert Gu's State-Space Duality, Songlin Yang's Gated DeltaNet, and Ali Behrouz's surprise-gated Titans all accept Samy Jelassi's copying bound as a physical law rather than a temporary engineering defect. "
+                "Similarly, Charlie Snell and Daya Guo's test-time scaling generates 64k to 128k reasoning rollouts that make Noam Shazeer's KV-cache bottleneck acute again. "
+                "On these long reasoning trajectories, Roger Waleffe and Xin Dong's hybrid ratios pair naturally with Damai Dai's fine-grained MoE routing. "
+                "Sutskever remarked that test-time compute changes the optimal ratio between parametric memorization and dynamic search. "
+                "Yet Chris Olah and Neel Nanda remind us that scaling search over opaque circuits still demands mechanistic verification.\\footnote{See also Jordan Hoffmann on inference-adjusted Chinchilla optimality and Hunter Lightman on verifier reward hacking under long RL rollouts.}"
+            ),
+        },
+        {
+            "id": "ch12",
+            "part": "PART IV",
+            "short_label": "Concl.",
+            "title": "Conclusion: Toward Falsifiable Sequence Theory",
+            "content": (
+                "Across twelve chapters, every breakthrough emerged when theoretical lower bounds confronted hardware reality. "
+                "Tri Dao, Albert Gu, Christopher Ré, Simran Arora, Songlin Yang, and Samy Jelassi turned vague claims about long context into sharp recall-throughput Pareto curves. "
+                "Noam Shazeer, William Fedus, and Damai Dai reshaped conditional compute; Jared Kaplan, Jordan Hoffmann, and Rylan Schaeffer disciplined scaling claims; Jason Wei, Hunter Lightman, Charlie Snell, and Daya Guo opened test-time compute; and Chris Olah and Neel Nanda supplied causal probes inside the black box. "
+                "At the industrial layer, Jensen Huang, Sam Altman, Dario Amodei, and Demis Hassabis turn these architectural choices into multi-billion-dollar hardware bets, while critics like Gary Marcus and Karen Hao keep external scrutiny alive. "
+                "Turing and Shannon's foundational questions about state, memory, and finite communication remain alive in every forward pass.\\footnote{For historical context on cybernetic and connectionist debates see Marvin Minsky, Frank Rosenblatt, Norbert Wiener, John von Neumann, and Yoshua Bengio.}"
+            ),
+        },
+    ]
+
+    repro_checklist = [
+        {"id": "intro_audit", "item": "Audit all first mentions across Chapters 1–12 in Citations Map", "done": False},
+        {"id": "notes_check", "item": "Verify every footnote citation resolves to a held primary source", "done": False},
+        {"id": "density_check", "item": "Review chapters flagged with high name-density alarms", "done": False},
+    ]
+
+    conn.execute(
+        """INSERT INTO iclr_drafts (title, target_venue, track, abstract, sections_json, target_thinker_ids_json, reproducibility_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '2026-12-07')""",
+        (
+            title,
+            "Monograph Draft (12 Chapters)",
+            "Sequence Architectures, Scaling & Deliberative Reasoning",
+            "A 12-chapter scholarly monograph tracing the interplay of IO-aware attention, structured state spaces, associative fast weights, scaling laws, sparse MoE routing, test-time compute, and mechanistic interpretability.",
+            json.dumps(sections),
+            json.dumps([]),
+            json.dumps(repro_checklist),
+        ),
+    )
+
+
 def seed_if_empty(conn: sqlite3.Connection) -> bool:
     cnt = conn.execute("SELECT COUNT(*) AS c FROM thinkers").fetchone()["c"]
     if cnt > 0:
         ensure_school_hierarchy(conn)
+        ensure_monograph_draft(conn)
         return False
     seed_ml_corpus(conn)
     ensure_school_hierarchy(conn)
+    ensure_monograph_draft(conn)
     return True
 
 

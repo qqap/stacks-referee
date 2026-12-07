@@ -6,7 +6,7 @@
   }
 
   * {
-    border-color: #272d3b;
+    border-color: #2b2f3a;
   }
 
   html {
@@ -16,8 +16,8 @@
   }
 
   body {
-    background-color: #0f1116;
-    color: #eef1f6;
+    background-color: #18191d;
+    color: #ededef;
     font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 13.5px;
     line-height: 1.5;
@@ -99,30 +99,70 @@
   color: #f8fafc;
 }
 
-/* ================= SPATIAL ELEVATION & LIQUID GLASS LAYER TOKENS ================= */
-/* Material Design 1 Environment (Z0 -> Z1 -> Z2 -> Z3) + Apple Liquid Glass (WWDC25) */
+/* ================= MOROZOV MATTE CHARCOAL & LIQUID GLASS LAYER TOKENS ================= */
+/* Exact pixel-sampled surfaces from Stacks (#18191d / #1d2027) + Citations Map (#1d1d1f / #272729) */
 .surface-z0 {
-  background-color: #0a0c11;
+  background-color: #18191d;
 }
 
 .surface-z1 {
-  background: linear-gradient(180deg, rgba(22, 27, 39, 0.92) 0%, rgba(16, 20, 29, 0.96) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  background: #1d2027;
+  border: 1px solid #2b2f3a;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.035);
 }
 
 .surface-glass {
-  background: rgba(16, 20, 29, 0.78);
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  border-color: rgba(255, 255, 255, 0.09);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: rgba(24, 25, 29, 0.86);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .surface-drawer {
-  background: linear-gradient(180deg, #10141d 0%, #0d1017 100%);
-  border-left: 1px solid rgba(255, 255, 255, 0.095);
-  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.62), inset 1px 0 0 rgba(255, 255, 255, 0.04);
+  background: #18191d;
+  border-left: 1px solid #2d313d;
+  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.58), inset 1px 0 0 rgba(255, 255, 255, 0.035);
+}
+
+/* Morozov Manuscript Citations Map (#1d1d1f matte charcoal + 6-step plum-to-orchid heatmap) */
+.citations-canvas {
+  background-color: #1d1d1f;
+  color: #ededef;
+}
+.cite-heat-0 {
+  background-color: #272729;
+  color: #8c8c92;
+}
+.cite-heat-1 {
+  background-color: #38263e;
+  color: #e6d8ec;
+}
+.cite-heat-2 {
+  background-color: #502b5f;
+  color: #f2e6f7;
+}
+.cite-heat-3 {
+  background-color: #6f3389;
+  color: #ffffff;
+}
+.cite-heat-4 {
+  background-color: #933bb5;
+  color: #ffffff;
+}
+.cite-heat-5 {
+  background-color: #b850d8;
+  color: #ffffff;
+}
+.cite-heat-6 {
+  background-color: #efaafb;
+  color: #190b20;
+}
+.cite-cell-intro {
+  box-shadow: inset 0 0 0 1.5px #30b860;
+}
+.cite-cell-missing-intro {
+  border: 1.5px dashed #d99b38 !important;
 }
 
 /* Fluid interruptible motion (Apple WWDC18) */

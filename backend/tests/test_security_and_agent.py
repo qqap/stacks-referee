@@ -476,6 +476,50 @@ class TestStacksSecurityAndAgySdk(unittest.IsolatedAsyncioTestCase):
             sevs = parse_sse(r_st.text)
             self.assertTrue(any(e.get("type") == "done" and e.get("result", {}).get("stress_brief_markdown") for e in sevs))
 
+    async def test_12_manuscript_citations_map_and_signoff(self):
+        app = _make_test_app()
+        valid_jwt = _sign_token()
+        headers = {"Cf-Access-Jwt-Assertion": valid_jwt, "Origin": ALLOWED_ORIGIN}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ALLOWED_ORIGIN) as client:
+            r_drafts = await client.get("/api/iclr/drafts", headers=headers)
+            self.assertEqual(r_drafts.status_code, 200)
+            drafts = r_drafts.json()
+            mono = next((d for d in drafts if "State, Memory" in d["title"]), drafts[0])
+
+            r_map = await client.get(f"/api/iclr/drafts/{mono['id']}/citations-map", headers=headers)
+            self.assertEqual(r_map.status_code, 200)
+            mdata = r_map.json()
+            self.assertGreaterEqual(mdata["summary"]["persons_named"], 25)
+            self.assertGreaterEqual(mdata["summary"]["in_text"], 15)
+            self.assertGreaterEqual(mdata["summary"]["in_notes_only"], 5)
+            self.assertGreater(mdata["summary"]["need_work"], 0)
+            self.assertEqual(len(mdata["units"]), 12)
+
+            # Verify green intro + amber missing-intro detection
+            intros = [p for p in mdata["persons"] if p["intro_unit_idx"] is not None]
+            missing = [p for p in mdata["persons"] if p["missing_intro_unit_idx"] is not None]
+            self.assertGreater(len(intros), 10)
+            self.assertGreater(len(missing), 3)
+
+            # Verify sign-off decrements need_work and toggles back cleanly
+            target = missing[0]
+            before_nw = mdata["summary"]["need_work"]
+            r_so = await client.post(
+                f"/api/iclr/drafts/{mono['id']}/citations-map/signoff",
+                headers=headers,
+                json={"person_key": target["key"], "signed_off": True},
+            )
+            self.assertEqual(r_so.status_code, 200)
+            self.assertEqual(r_so.json()["summary"]["need_work"], before_nw - 1)
+
+            r_reopen = await client.post(
+                f"/api/iclr/drafts/{mono['id']}/citations-map/signoff",
+                headers=headers,
+                json={"person_key": target["key"], "signed_off": False},
+            )
+            self.assertEqual(r_reopen.status_code, 200)
+            self.assertEqual(r_reopen.json()["summary"]["need_work"], before_nw)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

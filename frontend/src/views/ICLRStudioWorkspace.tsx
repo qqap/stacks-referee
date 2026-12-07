@@ -21,17 +21,24 @@ import {
   applyAnalysisStreamEvent,
   createInitialAnalysisState,
 } from '../components/LiveAnalysisProgress';
+import { ManuscriptCitationsMap } from '../components/ManuscriptCitationsMap';
 import { RichMarkdown } from '../components/RichMarkdown';
 import { BootstrapData } from '../types';
 
 interface Props {
   bootstrap: BootstrapData;
+  onOpenUniverse?: (thinkerId: number) => void;
 }
 
-export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
-  const draftId = bootstrap.drafts[0]?.id || 1;
+export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse }) => {
+  const defaultDraftId =
+    bootstrap.drafts.find((d) => d.title.toLowerCase().includes('state, memory'))?.id ||
+    bootstrap.drafts[0]?.id ||
+    1;
+  const [draftId, setDraftId] = useState<number>(defaultDraftId);
   const [ws, setWs] = useState<any | null>(null);
-  const [tab, setTab] = useState<'manuscript' | 'claims' | 'blindspots' | 'reviewer'>('manuscript');
+  const [tab, setTab] = useState<'citations_map' | 'manuscript' | 'claims' | 'blindspots' | 'reviewer'>('citations_map');
+  const [mapRefreshToken, setMapRefreshToken] = useState(0);
 
   // Editable draft fields
   const [title, setTitle] = useState('');
@@ -96,6 +103,7 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
         reproducibility: updatedRepro ?? ws?.draft?.reproducibility,
       });
       setWs(res);
+      setMapRefreshToken((t) => t + 1);
       setSaveToast('Saved & citations re-verified');
       setTimeout(() => setSaveToast(''), 2200);
     } finally {
@@ -220,7 +228,23 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
       <div className="bg-[#12151e] border border-[#242b3c] rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 flex-1 min-w-[280px]">
-            <div className="flex items-center gap-2 text-[10.5px] uppercase tracking-wider font-semibold">
+            <div className="flex flex-wrap items-center gap-2 text-[10.5px] uppercase tracking-wider font-semibold">
+              {bootstrap.drafts.length > 1 && (
+                <select
+                  value={draftId}
+                  onChange={(e) => {
+                    setDraftId(Number(e.target.value));
+                    setActiveSecIdx(0);
+                  }}
+                  className="bg-[#23262f] border border-[#363a47] rounded px-2 py-0.5 text-[11px] normal-case tracking-normal text-[#ededef] focus:outline-none focus:border-[#933bb5]"
+                >
+                  {bootstrap.drafts.map((d) => (
+                    <option key={d.id} value={d.id} className="bg-[#1d2027]">
+                      {d.target_venue} — {d.title.slice(0, 52)}
+                    </option>
+                  ))}
+                </select>
+              )}
               <span className="text-[#c084fc] inline-flex items-center gap-1">
                 <Award className="w-3.5 h-3.5" /> {ws.draft.target_venue}
               </span>
@@ -277,9 +301,10 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-[#1f2430] pb-1">
+      <div className="flex flex-wrap items-center gap-1 border-b border-[#2b2f3a] pb-1">
         {(
           [
+            ['citations_map', `Citations Map (${sections.length} units)`],
             ['manuscript', `Manuscript & Live \\cite{} (${ws.citations.total_cited})`],
             ['claims', `Claim–Evidence Matrix (${ws.claims.length})`],
             ['blindspots', `Related Work Blind Spots (${ws.blind_spots.length})`],
@@ -289,8 +314,8 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
           <button
             key={id}
             onClick={() => setTab(id)}
-            className={`px-3.5 py-2 text-[12.5px] font-medium border-b-2 ${
-              tab === id ? 'border-[#a855f7] text-white' : 'border-transparent text-[#8b94a6] hover:text-white'
+            className={`px-3.5 py-2 text-[12.5px] font-medium border-b-2 transition-colors ${
+              tab === id ? 'border-[#933bb5] text-white' : 'border-transparent text-[#9497a1] hover:text-white'
             }`}
           >
             {lbl}
@@ -298,12 +323,42 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
         ))}
       </div>
 
+      {/* ================= TAB 0: MOROZOV MANUSCRIPT CITATIONS MAP ================= */}
+      {tab === 'citations_map' && (
+        <ManuscriptCitationsMap
+          draftId={draftId}
+          refreshToken={mapRefreshToken}
+          onEditChapter={(unitIdx) => {
+            setActiveSecIdx(unitIdx);
+            setTab('manuscript');
+          }}
+          onOpenUniverse={onOpenUniverse}
+        />
+      )}
+
       {/* ================= TAB 1: MANUSCRIPT EDITOR + LIVE \CITE AUTOCOMPLETE ================= */}
       {tab === 'manuscript' && (
         <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_320px] gap-4">
           {/* Section Nav */}
           <div className="space-y-2">
-            <div className="text-[10.5px] uppercase tracking-wider text-[#7c8599] font-semibold">Draft Sections</div>
+            <div className="flex items-center justify-between">
+              <div className="text-[10.5px] uppercase tracking-wider text-[#8c8f99] font-semibold">Draft Sections</div>
+              <button
+                type="button"
+                onClick={() => {
+                  const n = sections.length + 1;
+                  const next = [
+                    ...sections,
+                    { id: `ch${n}`, title: `Chapter ${n}: New Unit`, content: '' },
+                  ];
+                  setSections(next);
+                  setActiveSecIdx(next.length - 1);
+                }}
+                className="inline-flex items-center gap-0.5 text-[10.5px] text-[#c084fc] hover:text-white"
+              >
+                <Plus className="w-3 h-3" /> Add unit
+              </button>
+            </div>
             <div className="space-y-1">
               {sections.map((s, idx) => (
                 <button

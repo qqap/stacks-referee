@@ -169,6 +169,12 @@ class ReviewPatch(BaseModel):
     resolved: Optional[bool] = None
 
 
+class CitationMapSignoff(BaseModel):
+    person_key: str
+    signed_off: bool = True
+    note: str = ""
+
+
 class SettingsUpdate(BaseModel):
     llm_provider: Optional[str] = None  # none | gemini | openai | anthropic | ollama
     llm_model: Optional[str] = None

@@ -5,12 +5,13 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException
 
 from app.db import db_session
-from app.models import ClaimCreate, ClaimPatch, DraftUpdate, ReviewPatch
+from app.models import CitationMapSignoff, ClaimCreate, ClaimPatch, DraftUpdate, ReviewPatch
 from app.services.iclr_studio import (
     export_iclr_latex_and_bibtex,
     get_iclr_draft_workspace,
     run_adversarial_iclr_review,
 )
+from app.services.manuscript_citations import analyze_manuscript_citations, set_person_signoff
 
 router = APIRouter(prefix="/api/iclr", tags=["iclr"])
 
@@ -157,5 +158,23 @@ def api_export_draft(draft_id: int) -> Dict[str, Any]:
     with db_session() as conn:
         try:
             return export_iclr_latex_and_bibtex(conn, draft_id)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/drafts/{draft_id}/citations-map")
+def api_citations_map(draft_id: int) -> Dict[str, Any]:
+    with db_session() as conn:
+        try:
+            return analyze_manuscript_citations(conn, draft_id)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/drafts/{draft_id}/citations-map/signoff")
+def api_citations_map_signoff(draft_id: int, req: CitationMapSignoff) -> Dict[str, Any]:
+    with db_session() as conn:
+        try:
+            return set_person_signoff(conn, draft_id, req.person_key, req.signed_off, req.note)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))

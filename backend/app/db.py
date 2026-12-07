@@ -356,6 +356,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS works_fts USING fts5(
     tokenize = 'porter unicode61'
 );
 
+CREATE TABLE IF NOT EXISTS manuscript_person_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id INTEGER NOT NULL,
+    person_key TEXT NOT NULL,
+    signed_off INTEGER DEFAULT 0,
+    signed_off_at TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    UNIQUE(draft_id, person_key)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
     event_id UNINDEXED,
     citing_work_id UNINDEXED,

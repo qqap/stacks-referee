@@ -238,6 +238,9 @@ export const api = {
   runAdversarialReview: (draftId: number) => req(`/api/iclr/drafts/${draftId}/adversarial-review`, { method: 'POST' }),
   patchReview: (reviewId: number, body: any) => req(`/api/iclr/reviews/${reviewId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   exportDraft: (draftId: number) => req(`/api/iclr/drafts/${draftId}/export`),
+  getCitationsMap: (draftId: number) => req(`/api/iclr/drafts/${draftId}/citations-map`),
+  signoffCitationPerson: (draftId: number, body: { person_key: string; signed_off: boolean; note?: string }) =>
+    req(`/api/iclr/drafts/${draftId}/citations-map/signoff`, { method: 'POST', body: JSON.stringify(body) }),
 
   // Ingestion & Settings
   ingestArxiv: (arxivIdOrUrl: string, downloadPdf = true) =>

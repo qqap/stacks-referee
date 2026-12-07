@@ -265,7 +265,12 @@ export function App() {
 
         {activeTab === 'hypotheses' && <HypothesesWorkspace onRefreshBootstrap={loadBootstrap} />}
 
-        {activeTab === 'iclr' && <ICLRStudioWorkspace bootstrap={bootstrap} />}
+        {activeTab === 'iclr' && (
+          <ICLRStudioWorkspace
+            bootstrap={bootstrap}
+            onOpenUniverse={(tid) => openUniverseFor(tid, null)}
+          />
+        )}
       </div>
 
       {/* ================= INGESTION & SETTINGS MODAL ================= */}
