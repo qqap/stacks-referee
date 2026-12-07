@@ -1,12 +1,13 @@
 import json
 import math
 import sqlite3
+import time
 from collections import Counter, defaultdict
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
-from app.db import json_loads
-from app.services.llm_provider import synthesize_with_llm
+from app.db import db_session, json_loads
+from app.services.llm_provider import get_settings, stream_with_llm, synthesize_with_llm
 
 DEPTH_RANK = {
     "central": 4,
@@ -678,6 +679,7 @@ def get_citation_ledger(
         citing_texts_map[cwid]["events"].append(
             {
                 "id": r["id"],
+                "cited_work_id": r["cited_work_id"],
                 "cited_title": r["cited_title"],
                 "cited_year": r["cited_year"],
                 "where_loc": r["where_loc"],
@@ -755,10 +757,38 @@ def get_citation_ledger(
     }
 
 
-async def explain_citation_event(conn: sqlite3.Connection, event_id: int) -> Dict[str, Any]:
+def _build_citation_event_prompt(row: sqlite3.Row) -> Tuple[str, str, str]:
+    fallback = (
+        f"**Rhetorical Function ({row['stance'].replace('_', ' ').title()} · {row['engagement_depth'].title()} Engagement)**\n\n"
+        f"In *{row['citing_title']}* ({row['citing_year']}, {row['section_name']}, p. {row['page_num']}), the authors cite "
+        f"*{row['cited_title']}* ({row['cited_year']}) via an **{row['how_cited']}** reference.\n\n"
+        f"- **Logged note:** {row['explanation']}\n"
+        f"- **Verification check:** Confirm whether the claim in this passage holds under the exact experimental or theoretical assumptions of {row['cited_author_name']} ({row['cited_year']})."
+    )
+    sys_prompt = (
+        "You are a scholarly citation-forensics analyst in Stacks & The Referee. "
+        "Respond in crisp, scannable GitHub-Flavored Markdown (3 short bulleted sections: "
+        "**Technical Role**, **Relationship to Source**, and **Verification Caveat**; <= 180 words total). "
+        "Use standard KaTeX math (`$...$`) when referencing complexity or formal bounds, and cite local keys via `\\cite{bib_key}` if provided."
+    )
+    citing_ref = f" (`\\cite{{{row['citing_bib_key']}}}`)" if row["citing_bib_key"] else ""
+    cited_ref = f" (`\\cite{{{row['cited_bib_key']}}}`)" if row["cited_bib_key"] else ""
+    user_prompt = (
+        f"Citing paper: {row['citing_title']} ({row['citing_year']}){citing_ref} — {row['section_name']}, PDF p. {row['page_num']}\n"
+        f"Cited work: {row['cited_title']} ({row['cited_year']}) by {row['cited_author_name']}{cited_ref}\n"
+        f"Logged stance / depth: {row['stance']} / {row['engagement_depth']} ({row['how_cited']})\n"
+        f"Passage:\n> {row['quote_passage']}\n\n"
+        f"Cited work abstract:\n{row['cited_abstract'] or 'Not indexed locally.'}\n\n"
+        "Explain the exact technical role of this citation, how it builds on / answers / critiques the source, "
+        "and one concrete methodological or scope caveat a reader should verify."
+    )
+    return sys_prompt, user_prompt, fallback
+
+
+def _fetch_citation_event_row(conn: sqlite3.Connection, event_id: int) -> sqlite3.Row:
     row = conn.execute(
         """SELECT ce.*, cw.title AS citing_title, cw.year AS citing_year, cw.venue AS citing_venue,
-                  tw.abstract AS cited_abstract
+                  cw.bib_key AS citing_bib_key, tw.bib_key AS cited_bib_key, tw.abstract AS cited_abstract
            FROM citation_events ce
            JOIN works cw ON cw.id = ce.citing_work_id
            LEFT JOIN works tw ON tw.id = ce.cited_work_id
@@ -767,32 +797,97 @@ async def explain_citation_event(conn: sqlite3.Connection, event_id: int) -> Dic
     ).fetchone()
     if not row:
         raise ValueError("Citation event not found")
+    return row
 
-    fallback = (
-        f"**Rhetorical Function ({row['stance'].replace('_', ' ').title()} · {row['engagement_depth'].title()} Engagement):** "
-        f"In *{row['citing_title']}* ({row['citing_year']}, {row['section_name']}, p. {row['page_num']}), the authors cite "
-        f"*{row['cited_title']}* ({row['cited_year']}) via an **{row['how_cited']}** reference. "
-        f"{row['explanation']} "
-        f"\n\n**ICLR Audit Note:** Verify whether the empirical/theoretical claim in this passage matches the exact experimental conditions of {row['cited_author_name']} ({row['cited_year']})."
-    )
+
+async def explain_citation_event(conn: sqlite3.Connection, event_id: int) -> Dict[str, Any]:
+    row = _fetch_citation_event_row(conn, event_id)
+    sys_prompt, user_prompt, fallback = _build_citation_event_prompt(row)
     analysis, model_used = await synthesize_with_llm(
         conn,
-        "You are an expert ML/ICLR Area Chair performing rigorous scholarly citation forensics.",
-        f"Citing paper: {row['citing_title']} ({row['citing_year']})\nCited work: {row['cited_title']} ({row['cited_year']}) by {row['cited_author_name']}\nPassage: {row['quote_passage']}\nCited abstract: {row['cited_abstract'] or 'N/A'}\nExplain the exact technical role of this citation, whether it builds on/critiques/benchmarks the source, and any subtle caveats an ICLR reviewer should check.",
+        sys_prompt,
+        user_prompt,
         fallback,
+        thinking_level="low",
     )
     conn.execute("UPDATE citation_events SET explanation = ? WHERE id = ?", (analysis, event_id))
     return {"event_id": event_id, "explanation": analysis, "model_used": model_used}
 
 
-async def generate_memo_or_essay(
+async def stream_explain_citation_event(event_id: int) -> AsyncIterator[Dict[str, Any]]:
+    t0 = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int((time.monotonic() - t0) * 1000)
+
+    yield {
+        "type": "step",
+        "id": "context",
+        "title": "Load citation passage & source abstract",
+        "status": "running",
+        "detail": f"Reading citation event #{event_id}…",
+        "elapsed_ms": elapsed_ms(),
+    }
+    with db_session() as conn:
+        try:
+            row = _fetch_citation_event_row(conn, event_id)
+        except ValueError as e:
+            yield {"type": "error", "detail": str(e)}
+            return
+        sys_prompt, user_prompt, fallback = _build_citation_event_prompt(row)
+        cfg = get_settings(conn)
+        ctx_detail = f"{row['citing_title'][:44]} ({row['citing_year']}) → {row['cited_title'][:40]} · p. {row['page_num']}"
+
+    yield {
+        "type": "step",
+        "id": "context",
+        "title": "Load citation passage & source abstract",
+        "status": "done",
+        "detail": ctx_detail,
+        "elapsed_ms": elapsed_ms(),
+    }
+
+    final_text = fallback
+    model_used = "deterministic-engine"
+    thoughts = ""
+
+    async for ev in stream_with_llm(
+        cfg,
+        sys_prompt,
+        user_prompt,
+        fallback,
+        thinking_level="low",
+        timeout_seconds=75,
+        task_label="Analyze citation forensics",
+    ):
+        if ev.get("type") == "llm_done":
+            final_text = str(ev.get("text") or fallback)
+            model_used = str(ev.get("model_used") or "deterministic-engine")
+            thoughts = str(ev.get("thoughts") or "")
+        else:
+            yield ev
+
+    with db_session() as conn:
+        conn.execute("UPDATE citation_events SET explanation = ? WHERE id = ?", (final_text, event_id))
+
+    yield {
+        "type": "done",
+        "event_id": event_id,
+        "explanation": final_text,
+        "model_used": model_used,
+        "thoughts": thoughts,
+        "elapsed_ms": elapsed_ms(),
+    }
+
+
+def _prepare_memo_context(
     conn: sqlite3.Connection,
     kind: str,
     source_thinker_id: int,
     target_thinker_id: Optional[int] = None,
     title: str = "",
     focus_prompt: str = "",
-) -> Dict[str, Any]:
+) -> Tuple[str, str, str, str, str]:
     src = conn.execute("SELECT id, name FROM thinkers WHERE id = ?", (source_thinker_id,)).fetchone()
     if not src:
         raise ValueError("Source thinker not found")
@@ -812,16 +907,15 @@ async def generate_memo_or_essay(
             f"### Key Cited Works\n{works_md or '- No indexed works yet.'}\n\n"
             f"### Reciprocity (`Cited back?`)\n"
             f"{tgt_name} cites {src['name']} **{ledger['cited_back']['events']}×** across **{ledger['cited_back']['texts']}** held papers.\n\n"
-            f"### ICLR Paper Positioning Takeaway\n"
-            f"When positioning your ICLR manuscript across this lineage, explicitly trace the shift in engagement depth and cite the primary passages verified in the ledger above."
+            f"### Positioning Takeaway\n"
+            f"Trace the shift in engagement depth across this lineage and verify primary passages directly in the citation ledger."
         )
-        content, model_used = await synthesize_with_llm(
-            conn,
-            "You are Evgeny Morozov's scholarly research synthesizer adapted for Oral-level ICLR Machine Learning research.",
-            f"Write a sharp, passage-grounded Citation Memo analyzing how {src['name']} cites and engages {tgt_name}.\nFocus: {focus_prompt or 'Intellectual trajectory, methodological disagreements, and baseline/theory implications for an ICLR Oral paper.'}\nData:\n{fallback}",
-            fallback,
-        )
-    elif kind == "shared_essay" and target_thinker_id:
+        sys_p = "You are a scholarly citation-graph synthesizer in Stacks & The Referee. Output clean GitHub-Flavored Markdown with concise headings, bullet points, and KaTeX math (`$...$`) where helpful."
+        usr_p = f"Write a sharp, passage-grounded Citation Memo analyzing how {src['name']} cites and engages {tgt_name}.\nFocus: {focus_prompt or 'Intellectual trajectory, methodological disagreements, and theoretical/empirical fault lines.'}\nData:\n{fallback}"
+        ctx_detail = f"{ledger['total_events']} events across {ledger['total_texts']} held texts ({src['name']} → {tgt_name})"
+        return memo_title, sys_p, usr_p, fallback, ctx_detail
+
+    if kind == "shared_essay" and target_thinker_id:
         sh = get_shared_universe(conn, source_thinker_id, target_thinker_id)
         memo_title = title.strip() or f"Shared Citation Universe: {sh['thinker_a']['name']} ∩ {sh['thinker_b']['name']}"
         top_shared = ", ".join(f"{p['name']} ({p['a_events']}|{p['b_events']})" for p in sh["shared_persons"][:8])
@@ -832,33 +926,43 @@ async def generate_memo_or_essay(
             f"- **Direct Cross-Citation**: {sh['thinker_a']['name']} cites {sh['thinker_b']['name']} **{sh['cross_citations']['a_cites_b_events']}×**, while {sh['thinker_b']['name']} cites {sh['thinker_a']['name']} **{sh['cross_citations']['b_cites_a_events']}×**.\n"
             f"- **Common Canon**: Anchored by {top_shared or 'minimal overlap'}.\n"
             f"- **Asymmetric Flanks**: Only {sh['thinker_a']['name']} heavily cites *{only_a or 'none'}*; only {sh['thinker_b']['name']} heavily cites *{only_b or 'none'}*.\n"
-            f"- **Oral Novelty Opportunity**: Bridging the two exclusive flanks addresses a high-signal blind spot neither tradition covers alone."
+            f"- **Bridging Opportunity**: Connecting the two exclusive flanks surfaces literature neither tradition covers alone."
         )
-        content, model_used = await synthesize_with_llm(
-            conn,
-            "You synthesize comparative citation universes for top-tier ML research.",
-            f"Synthesize the shared citation universe between {sh['thinker_a']['name']} and {sh['thinker_b']['name']}.\nMetrics:\n{fallback}",
-            fallback,
-        )
-    else:
-        uni = get_citation_universe(conn, source_thinker_id)
-        memo_title = title.strip() or f"{src['name']}'s Citation Universe: Core Anchors, Foils & Paradigm Trajectory"
-        top_p = "\n".join(
-            f"- **{n['name']}** ({n['events']}× across {n['texts_count']} texts, since {n['first_year']}, {n['deepest_engagement'].upper()}): {n['top_work_title']}"
-            for n in uni["nodes"][:8]
-        )
-        fallback = (
-            f"Synthesized across **{uni['summary']['texts_in_scope']} held papers** and **{uni['summary']['total_events']} citation events** "
-            f"({uni['summary']['year_min']}–{uni['summary']['year_max']}):\n\n{top_p}\n\n"
-            f"**Engagement Profile**: {uni['source_engagement']['counts']['central']} central, "
-            f"{uni['source_engagement']['counts']['substantive']} substantive, {uni['source_engagement']['counts']['supporting']} supporting works."
-        )
-        content, model_used = await synthesize_with_llm(
-            conn,
-            "You synthesize an ML researcher's citation universe into crisp, insightful scholarly bullets.",
-            f"Write a concise Citation Universe Essay for {src['name']}.\nData:\n{fallback}",
-            fallback,
-        )
+        sys_p = "You synthesize comparative citation universes in Stacks & The Referee using crisp Markdown headings and grounded metrics."
+        usr_p = f"Synthesize the shared citation universe between {sh['thinker_a']['name']} and {sh['thinker_b']['name']}.\nMetrics:\n{fallback}"
+        ctx_detail = f"{sh['jaccard']['shared_persons_total']} shared authors ({sh['jaccard']['persons_pct']}% Jaccard)"
+        return memo_title, sys_p, usr_p, fallback, ctx_detail
+
+    uni = get_citation_universe(conn, source_thinker_id)
+    memo_title = title.strip() or f"{src['name']}'s Citation Universe: Core Anchors, Foils & Paradigm Trajectory"
+    top_p = "\n".join(
+        f"- **{n['name']}** ({n['events']}× across {n['texts_count']} texts, since {n['first_year']}, {n['deepest_engagement'].upper()}): {n['top_work_title']}"
+        for n in uni["nodes"][:8]
+    )
+    fallback = (
+        f"Synthesized across **{uni['summary']['texts_in_scope']} held papers** and **{uni['summary']['total_events']} citation events** "
+        f"({uni['summary']['year_min']}–{uni['summary']['year_max']}):\n\n{top_p}\n\n"
+        f"**Engagement Profile**: {uni['source_engagement']['counts']['central']} central, "
+        f"{uni['source_engagement']['counts']['substantive']} substantive, {uni['source_engagement']['counts']['supporting']} supporting works."
+    )
+    sys_p = "You synthesize a researcher's citation universe into crisp, grounded scholarly Markdown bullets."
+    usr_p = f"Write a concise Citation Universe Essay for {src['name']}.\nData:\n{fallback}"
+    ctx_detail = f"{uni['summary']['total_events']} events across {uni['summary']['texts_in_scope']} held works"
+    return memo_title, sys_p, usr_p, fallback, ctx_detail
+
+
+async def generate_memo_or_essay(
+    conn: sqlite3.Connection,
+    kind: str,
+    source_thinker_id: int,
+    target_thinker_id: Optional[int] = None,
+    title: str = "",
+    focus_prompt: str = "",
+) -> Dict[str, Any]:
+    memo_title, sys_p, usr_p, fallback, _ctx = _prepare_memo_context(
+        conn, kind, source_thinker_id, target_thinker_id, title, focus_prompt
+    )
+    content, model_used = await synthesize_with_llm(conn, sys_p, usr_p, fallback, thinking_level="medium")
 
     now = datetime.now().strftime("%Y-%m-%d")
     cur = conn.execute(
@@ -875,4 +979,105 @@ async def generate_memo_or_essay(
         "content_markdown": content,
         "model_used": model_used,
         "updated_at": now,
+    }
+
+
+async def stream_generate_memo_or_essay(
+    kind: str,
+    source_thinker_id: int,
+    target_thinker_id: Optional[int] = None,
+    title: str = "",
+    focus_prompt: str = "",
+    cohort_member_id: Optional[int] = None,
+) -> AsyncIterator[Dict[str, Any]]:
+    t0 = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int((time.monotonic() - t0) * 1000)
+
+    label_map = {
+        "citation_memo": "Synthesize citation memo",
+        "shared_essay": "Synthesize shared universe essay",
+        "universe_essay": "Synthesize citation universe essay",
+    }
+    task_label = "Synthesize cohort pair dossier" if cohort_member_id else label_map.get(kind, "Synthesize scholarly memo")
+
+    yield {
+        "type": "step",
+        "id": "context",
+        "title": "Compile citation-graph ledger & metrics",
+        "status": "running",
+        "detail": "Aggregating passages, stances, and reciprocity…",
+        "elapsed_ms": elapsed_ms(),
+    }
+    with db_session() as conn:
+        try:
+            memo_title, sys_p, usr_p, fallback, ctx_detail = _prepare_memo_context(
+                conn, kind, source_thinker_id, target_thinker_id, title, focus_prompt
+            )
+            cfg = get_settings(conn)
+        except ValueError as e:
+            yield {"type": "error", "detail": str(e)}
+            return
+
+    yield {
+        "type": "step",
+        "id": "context",
+        "title": "Compile citation-graph ledger & metrics",
+        "status": "done",
+        "detail": ctx_detail,
+        "elapsed_ms": elapsed_ms(),
+    }
+
+    content = fallback
+    model_used = "deterministic-engine"
+    thoughts = ""
+    async for ev in stream_with_llm(
+        cfg,
+        sys_p,
+        usr_p,
+        fallback,
+        thinking_level="medium",
+        timeout_seconds=105,
+        task_label=task_label,
+    ):
+        if ev.get("type") == "llm_done":
+            content = str(ev.get("text") or fallback)
+            model_used = str(ev.get("model_used") or "deterministic-engine")
+            thoughts = str(ev.get("thoughts") or "")
+        else:
+            yield ev
+
+    now = datetime.now().strftime("%Y-%m-%d")
+    with db_session() as conn:
+        cur = conn.execute(
+            """INSERT INTO memos_essays (kind, source_thinker_id, target_thinker_id, title, content_markdown, versions_count, model_used, updated_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
+            (kind, source_thinker_id, target_thinker_id, memo_title, content, model_used, now),
+        )
+        memo_obj = {
+            "id": int(cur.lastrowid),
+            "kind": kind,
+            "source_thinker_id": source_thinker_id,
+            "target_thinker_id": target_thinker_id,
+            "title": memo_title,
+            "content_markdown": content,
+            "model_used": model_used,
+            "updated_at": now,
+        }
+        if cohort_member_id is not None:
+            conn.execute(
+                "UPDATE cohort_members SET dossier_status = 'done', dossier_markdown = ? WHERE id = ?",
+                (content, cohort_member_id),
+            )
+
+    yield {
+        "type": "done",
+        "memo": memo_obj,
+        "member_id": cohort_member_id,
+        "dossier_status": "done" if cohort_member_id is not None else None,
+        "dossier_markdown": content if cohort_member_id is not None else None,
+        "model_used": model_used,
+        "thoughts": thoughts,
+        "elapsed_ms": elapsed_ms(),
     }

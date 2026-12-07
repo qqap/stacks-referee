@@ -1,6 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertOctagon, CheckCircle2, Flame, Plus, ShieldAlert, Skull, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import {
+  AnalysisRunState,
+  LiveAnalysisProgress,
+  applyAnalysisStreamEvent,
+  createInitialAnalysisState,
+} from '../components/LiveAnalysisProgress';
+import { RichMarkdown } from '../components/RichMarkdown';
 import { Hypothesis } from '../types';
 
 interface Props {
@@ -29,14 +36,25 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
 
   // Stress-test & Kill-switch state
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [stressRuns, setStressRuns] = useState<Record<number, AnalysisRunState>>({});
   const [stressBriefs, setStressBriefs] = useState<Record<number, any>>({});
   const [killingId, setKillingId] = useState<number | null>(null);
   const [killReasonInput, setKillReasonInput] = useState('');
+  const stressControllers = useRef<Record<number, AbortController>>({});
 
   // Standalone Claim Re-Reader
   const [passage, setPassage] = useState('');
   const [claimCheck, setClaimCheck] = useState<any | null>(null);
-  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimRun, setClaimRun] = useState<AnalysisRunState | null>(null);
+  const claimCtrl = useRef<AbortController | null>(null);
+  const claimBusy = claimRun?.status === 'running';
+
+  useEffect(() => {
+    return () => {
+      Object.values(stressControllers.current).forEach((c) => c.abort());
+      claimCtrl.current?.abort();
+    };
+  }, []);
 
   const load = async () => {
     const data = await api.listHypotheses();
@@ -70,14 +88,48 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
     onRefreshBootstrap();
   };
 
+  const cancelStressTest = (id: number) => {
+    stressControllers.current[id]?.abort();
+    delete stressControllers.current[id];
+    setBusyId((cur) => (cur === id ? null : cur));
+    setStressRuns((p) => {
+      const cur = p[id];
+      return cur ? { ...p, [id]: { ...cur, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - cur.startedAt } } : p;
+    });
+  };
+
   const handleStressTest = async (id: number) => {
+    stressControllers.current[id]?.abort();
+    const ctrl = new AbortController();
+    stressControllers.current[id] = ctrl;
     setBusyId(id);
+    setStressRuns((p) => ({
+      ...p,
+      [id]: createInitialAnalysisState([
+        { id: 'corpus', title: 'Scan corpus for counter-evidence & scoop risk', status: 'running' },
+        { id: 'llm', title: 'Synthesize falsification verdict', status: 'pending' },
+      ]),
+    }));
     try {
-      const res = await api.stressTestHypothesis(id);
-      setStressBriefs((p) => ({ ...p, [id]: res }));
-      await load();
+      await api.streamStressTestHypothesis(
+        id,
+        (ev) => {
+          setStressRuns((p) => (p[id] ? { ...p, [id]: applyAnalysisStreamEvent(p[id], ev) } : p));
+          if (ev.type === 'done' && ev.result) {
+            setStressBriefs((p) => ({ ...p, [id]: ev.result }));
+            load();
+          }
+        },
+        ctrl.signal
+      );
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setStressRuns((p) =>
+        p[id] ? { ...p, [id]: { ...p[id], status: 'error', phase: 'error', error: e?.message || 'Stress test failed', elapsedMs: Date.now() - p[id].startedAt } } : p
+      );
     } finally {
-      setBusyId(null);
+      if (stressControllers.current[id] === ctrl) delete stressControllers.current[id];
+      setBusyId((cur) => (cur === id ? null : cur));
     }
   };
 
@@ -100,15 +152,42 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
     onRefreshBootstrap();
   };
 
-  const handleVerifyPassage = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const cancelVerifyPassage = () => {
+    claimCtrl.current?.abort();
+    claimCtrl.current = null;
+    setClaimRun((p) => (p ? { ...p, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - p.startedAt } : null));
+  };
+
+  const handleVerifyPassage = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!passage.trim()) return;
-    setClaimBusy(true);
+    claimCtrl.current?.abort();
+    const ctrl = new AbortController();
+    claimCtrl.current = ctrl;
+    setClaimRun(
+      createInitialAnalysisState([
+        { id: 'corpus', title: 'Scan held corpus & citation passages (FTS5)', status: 'running' },
+        { id: 'llm', title: 'Verify claim against held copies', status: 'pending' },
+      ])
+    );
     try {
-      const res = await api.verifyClaim(passage.trim());
-      setClaimCheck(res);
+      await api.streamVerifyClaim(
+        { passage: passage.trim() },
+        (ev) => {
+          setClaimRun((p) => (p ? applyAnalysisStreamEvent(p, ev) : p));
+          if (ev.type === 'done' && ev.result) {
+            setClaimCheck(ev.result);
+          }
+        },
+        ctrl.signal
+      );
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setClaimRun((p) =>
+        p ? { ...p, status: 'error', phase: 'error', error: err?.message || 'Verification failed', elapsedMs: Date.now() - p.startedAt } : null
+      );
     } finally {
-      setClaimBusy(false);
+      if (claimCtrl.current === ctrl) claimCtrl.current = null;
     }
   };
 
@@ -388,13 +467,29 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
                 </div>
               </div>
 
-              {brief && (
-                <div className="bg-[#141826] border border-[#31416b] rounded-md p-3 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-[#9ec2ff]">
+              {stressRuns[h.id] && (stressRuns[h.id].status === 'running' || stressRuns[h.id].status === 'error' || stressRuns[h.id].status === 'cancelled') && (
+                <LiveAnalysisProgress
+                  state={stressRuns[h.id]}
+                  title={`Corpus Falsification Audit · ${h.code}`}
+                  onCancel={() => cancelStressTest(h.id)}
+                  onRetry={() => handleStressTest(h.id)}
+                />
+              )}
+
+              {(brief || stressRuns[h.id]?.streamText) && (
+                <div className="bg-[#131826] border border-[#2f406b] rounded-lg p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-[#9ec2ff] border-b border-[#222d4a] pb-1.5">
                     <span className="font-semibold">Live Stress-Test Verdict</span>
-                    <span className="text-[#7c8599]">{brief.model_used}</span>
+                    <span className="text-[#7c88a1] font-mono">{brief?.model_used || (busyId === h.id ? 'streaming…' : '')}</span>
                   </div>
-                  <div className="text-[12px] text-[#dce2ed] whitespace-pre-wrap leading-relaxed">{brief.stress_brief_markdown}</div>
+                  <RichMarkdown
+                    content={
+                      busyId === h.id && stressRuns[h.id]?.streamText
+                        ? stressRuns[h.id].streamText
+                        : brief?.stress_brief_markdown || stressRuns[h.id]?.streamText || ''
+                    }
+                    compact
+                  />
                 </div>
               )}
             </div>
@@ -429,9 +524,28 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
             </button>
           </div>
         </form>
-        {claimCheck && (
-          <div className="bg-[#0d1016] border border-[#2a3347] rounded p-3 text-[12px] text-[#cfd5e2] whitespace-pre-wrap leading-relaxed">
-            {claimCheck.analysis_markdown}
+        {claimRun && (claimRun.status === 'running' || claimRun.status === 'error' || claimRun.status === 'cancelled') && (
+          <LiveAnalysisProgress
+            state={claimRun}
+            title="Claim Re-Reader Verification"
+            onCancel={cancelVerifyPassage}
+            onRetry={() => handleVerifyPassage()}
+          />
+        )}
+        {(claimCheck || claimRun?.streamText) && (
+          <div className="bg-[#0d111a] border border-[#2a344a] rounded-lg p-3.5 space-y-2">
+            {claimCheck && (
+              <div className="flex items-center justify-between text-[11px] border-b border-[#1f2637] pb-1.5">
+                <span className="font-semibold uppercase text-[#93c5fd]">
+                  {claimCheck.verdict.replace(/_/g, ' ')} · {Math.round(claimCheck.confidence * 100)}% confidence
+                </span>
+                <span className="font-mono text-[#7c88a1]">{claimCheck.model_used}</span>
+              </div>
+            )}
+            <RichMarkdown
+              content={claimBusy && claimRun?.streamText ? claimRun.streamText : claimCheck?.analysis_markdown || claimRun?.streamText || ''}
+              compact
+            />
           </div>
         )}
       </div>

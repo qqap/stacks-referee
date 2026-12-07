@@ -424,6 +424,58 @@ class TestStacksSecurityAndAgySdk(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(r_meta.status_code, 400)
 
+    async def test_11_streaming_analysis_progress_endpoints(self):
+        app = _make_test_app()
+        valid_jwt = _sign_token()
+        headers = {"Cf-Access-Jwt-Assertion": valid_jwt, "Origin": ALLOWED_ORIGIN}
+
+        def parse_sse(text: str):
+            out = []
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith("data:"):
+                    out.append(json.loads(line[5:].strip()))
+            return out
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ALLOWED_ORIGIN) as client:
+            # 1. Stream citation event explanation (used by CitationLedgerDrawer)
+            r_ev = await client.post("/api/events/1/explain/stream", headers=headers)
+            self.assertEqual(r_ev.status_code, 200)
+            self.assertIn("text/event-stream", r_ev.headers.get("content-type", ""))
+            evs = parse_sse(r_ev.text)
+            types = [e.get("type") for e in evs]
+            self.assertIn("step", types)
+            self.assertIn("text_delta", types)
+            self.assertIn("done", types)
+            done_ev = next(e for e in evs if e.get("type") == "done")
+            self.assertTrue(done_ev.get("explanation"))
+            self.assertGreaterEqual(done_ev.get("elapsed_ms", 0), 0)
+
+            # 2. Stream citation memo synthesis
+            r_memo = await client.post(
+                "/api/memos/stream",
+                headers=headers,
+                json={"kind": "citation_memo", "source_thinker_id": 1, "target_thinker_id": 2},
+            )
+            self.assertEqual(r_memo.status_code, 200)
+            mevs = parse_sse(r_memo.text)
+            self.assertTrue(any(e.get("type") == "done" and e.get("memo", {}).get("content_markdown") for e in mevs))
+
+            # 3. Stream claim verification & hypothesis stress-test
+            r_claim = await client.post(
+                "/api/claims/verify/stream",
+                headers=headers,
+                json={"passage": "Mamba-2 achieves linear scaling in sequence length while bridging attention via SSD."},
+            )
+            self.assertEqual(r_claim.status_code, 200)
+            cevs = parse_sse(r_claim.text)
+            self.assertTrue(any(e.get("type") == "done" and e.get("result", {}).get("analysis_markdown") for e in cevs))
+
+            r_st = await client.post("/api/hypotheses/1/stress-test/stream", headers=headers)
+            self.assertEqual(r_st.status_code, 200)
+            sevs = parse_sse(r_st.text)
+            self.assertTrue(any(e.get("type") == "done" and e.get("result", {}).get("stress_brief_markdown") for e in sevs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

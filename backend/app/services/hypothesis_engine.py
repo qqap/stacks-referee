@@ -1,12 +1,13 @@
 import json
 import re
 import sqlite3
+import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
-from app.db import json_loads
+from app.db import db_session, json_loads
 from app.services.citation_engine import DEPTH_RANK
-from app.services.llm_provider import synthesize_with_llm
+from app.services.llm_provider import get_settings, stream_with_llm, synthesize_with_llm
 
 
 STOPWORDS = {
@@ -188,13 +189,14 @@ async def verify_claim_passage(
     if use_llm:
         llm_summary, model_used = await synthesize_with_llm(
             conn,
-            "You are a meticulous ML fact-checker & ICLR Area Chair verifying a claim or quotation against held source papers.",
+            "You are a meticulous scholarly fact-checker in Stacks & The Referee verifying a claim or quotation against held source papers. Respond in crisp Markdown with KaTeX math (`$...$`) where relevant.",
             f"Claim to verify:\n{passage}\n\nMatched source abstracts:\n"
             + "\n---\n".join(f"{w['title']} ({w['year']}): {w['abstract']}" for w in matched_works[:4])
             + "\n\nMatched citation passages:\n"
             + "\n".join(f"[{p['citing_title']} p.{p['page_num']}, stance={p['stance']}]: {p['quote_passage']}" for p in matched_passages[:4])
             + "\n\nWeigh the claim strictly against the source texts: is it accurate, distorted, missing conditions/assumptions, or refuted?",
             fallback_analysis,
+            thinking_level="low",
         )
     else:
         llm_summary, model_used = fallback_analysis, "deterministic-claim-auditor"
@@ -332,9 +334,10 @@ async def stress_test_hypothesis(conn: sqlite3.Connection, hypothesis_id: int) -
     )
     stress_brief, model_used = await synthesize_with_llm(
         conn,
-        "You are a ruthless, brilliant ICLR Area Chair helping an ML researcher reject weak hypotheses in minutes instead of months.",
-        f"Hypothesis {h['code']}: {h['title']}\nClaim: {h['claim']}\nFalsification criterion: {h['falsification_criterion']}\nSupporting evidence: {json.dumps(supporting[:4])}\nContradicting evidence: {json.dumps(contradicting[:4])}\nScoop risk: {json.dumps(scoop_risks[:3])}\nGive a brutal, concrete verdict: should they kill, narrow, or pursue this hypothesis, and what exact killer experiment should they run first?",
+        "You are a rigorous scholarly falsification auditor in Stacks & The Referee helping researchers reject weak hypotheses early. Output structured Markdown with KaTeX math where helpful.",
+        f"Hypothesis {h['code']}: {h['title']}\nClaim: {h['claim']}\nFalsification criterion: {h['falsification_criterion']}\nSupporting evidence: {json.dumps(supporting[:4])}\nContradicting evidence: {json.dumps(contradicting[:4])}\nScoop risk: {json.dumps(scoop_risks[:3])}\nGive a sharp, concrete verdict: should they kill, narrow, or pursue this hypothesis, and what exact killer experiment should they run first?",
         fallback_brief,
+        thinking_level="medium",
     )
 
     now = datetime.now().strftime("%Y-%m-%d")
@@ -351,6 +354,258 @@ async def stress_test_hypothesis(conn: sqlite3.Connection, hypothesis_id: int) -
         "scoop_risk": scoop_risks,
         "stress_brief_markdown": stress_brief,
         "model_used": model_used,
+    }
+
+
+async def stream_verify_claim_passage(
+    passage: str,
+    thinker_id: Optional[int] = None,
+    work_id: Optional[int] = None,
+) -> AsyncIterator[Dict[str, Any]]:
+    t0 = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int((time.monotonic() - t0) * 1000)
+
+    yield {
+        "type": "step",
+        "id": "corpus",
+        "title": "Scan held corpus & citation passages (FTS5)",
+        "status": "running",
+        "detail": "Matching explicit keys, numbers, and source passages…",
+        "elapsed_ms": elapsed_ms(),
+    }
+    with db_session() as conn:
+        base = await verify_claim_passage(conn, passage, thinker_id, work_id, use_llm=False)
+        cfg = get_settings(conn)
+
+    mw = base["matched_works"]
+    mp = base["matched_passages"]
+    yield {
+        "type": "step",
+        "id": "corpus",
+        "title": "Scan held corpus & citation passages (FTS5)",
+        "status": "done",
+        "detail": f"{len(mw)} works · {len(mp)} passages · baseline verdict: {base['verdict'].replace('_', ' ')}",
+        "elapsed_ms": elapsed_ms(),
+    }
+
+    sys_p = (
+        "You are a meticulous scholarly fact-checker in Stacks & The Referee verifying a claim against held source papers. "
+        "Respond in crisp GitHub-Flavored Markdown with concise bullets and KaTeX math (`$...$`) where relevant."
+    )
+    usr_p = (
+        f"Claim to verify:\n{passage}\n\nMatched source abstracts:\n"
+        + "\n---\n".join(f"{w['title']} ({w['year']}, `\\cite{{{w['bib_key']}}}`): {w['abstract']}" for w in mw[:4])
+        + "\n\nMatched citation passages:\n"
+        + "\n".join(f"[{p['citing_title']} p.{p['page_num']}, stance={p['stance']}]: {p['quote_passage']}" for p in mp[:4])
+        + "\n\nWeigh the claim strictly against the source texts: is it accurate, distorted, missing conditions/assumptions, or refuted?"
+    )
+
+    final_md = base["analysis_markdown"]
+    model_used = base["model_used"]
+    thoughts = ""
+    async for ev in stream_with_llm(
+        cfg,
+        sys_p,
+        usr_p,
+        base["analysis_markdown"],
+        thinking_level="low",
+        timeout_seconds=75,
+        task_label="Verify claim against held copies",
+    ):
+        if ev.get("type") == "llm_done":
+            final_md = str(ev.get("text") or final_md)
+            model_used = str(ev.get("model_used") or model_used)
+            thoughts = str(ev.get("thoughts") or "")
+        else:
+            yield ev
+
+    base["analysis_markdown"] = final_md
+    base["model_used"] = model_used
+    yield {
+        "type": "done",
+        "result": base,
+        "thoughts": thoughts,
+        "elapsed_ms": elapsed_ms(),
+    }
+
+
+async def stream_stress_test_hypothesis(hypothesis_id: int) -> AsyncIterator[Dict[str, Any]]:
+    t0 = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int((time.monotonic() - t0) * 1000)
+
+    yield {
+        "type": "step",
+        "id": "corpus",
+        "title": "Scan corpus for counter-evidence & scoop risk",
+        "status": "running",
+        "detail": f"Auditing hypothesis #{hypothesis_id} across held papers & passages…",
+        "elapsed_ms": elapsed_ms(),
+    }
+    with db_session() as conn:
+        h = conn.execute("SELECT * FROM hypotheses WHERE id = ?", (hypothesis_id,)).fetchone()
+        if not h:
+            yield {"type": "error", "detail": "Hypothesis not found"}
+            return
+        h_dict = dict(h)
+        cfg = get_settings(conn)
+
+        query_text = f"{h['title']} {h['claim']} {h['falsification_criterion']}"
+        keywords = _extract_keywords(query_text, limit=10)
+        fts_q = _fts_or_query(keywords)
+
+        supporting: List[Dict[str, Any]] = []
+        contradicting: List[Dict[str, Any]] = []
+        scoop_risks: List[Dict[str, Any]] = []
+
+        if fts_q:
+            try:
+                w_rows = conn.execute(
+                    """SELECT w.*, bm25(works_fts) AS rank
+                       FROM works_fts
+                       JOIN works w ON w.id = works_fts.work_id
+                       WHERE works_fts MATCH ?
+                       ORDER BY rank LIMIT 12""",
+                    (fts_q,),
+                ).fetchall()
+                for w in w_rows:
+                    tags = json_loads(w["tags_json"], [])
+                    item = {
+                        "work_id": w["id"],
+                        "bib_key": w["bib_key"],
+                        "title": w["title"],
+                        "year": w["year"],
+                        "venue": w["venue"],
+                        "note": _clean_excerpt(w["tldr"] or w["abstract"], 210),
+                    }
+                    if "hypothesis-killer" in tags or any(k in (w["abstract"] or "").lower() for k in ["lower bound", "cannot", "fail", "mirage", "refute", "limitation", "degrade"]):
+                        contradicting.append(item)
+                    else:
+                        supporting.append(item)
+                    if w["year"] >= 2024 and ("bridging-paper" in tags or w["venue_tier"] in {"oral", "spotlight"}):
+                        scoop_risks.append({**item, "risk": f"Recent {w['venue']} ({w['year']}) paper overlapping core concepts—audit delta before claiming novelty."})
+            except Exception:
+                pass
+            try:
+                p_rows = conn.execute(
+                    """SELECT ce.*, cw.title AS citing_title, cw.year AS citing_year, cw.bib_key AS citing_bib_key
+                       FROM passages_fts
+                       JOIN citation_events ce ON ce.id = passages_fts.event_id
+                       JOIN works cw ON cw.id = ce.citing_work_id
+                       WHERE passages_fts MATCH ?
+                       LIMIT 12""",
+                    (fts_q,),
+                ).fetchall()
+                for p in p_rows:
+                    entry = {
+                        "work_id": p["citing_work_id"],
+                        "bib_key": p["citing_bib_key"],
+                        "title": f"{p['citing_title']} (p. {p['page_num']}, {p['stance']})",
+                        "year": p["citing_year"],
+                        "note": _clean_excerpt(p["quote_passage"], 220),
+                    }
+                    if p["stance"] in {"criticizes", "refutes"}:
+                        contradicting.append(entry)
+                    elif p["stance"] in {"builds_on", "evidence", "theorem", "ally"}:
+                        supporting.append(entry)
+            except Exception:
+                pass
+
+    def _dedup(lst: List[Dict[str, Any]], cap: int = 6) -> List[Dict[str, Any]]:
+        seen = set()
+        out = []
+        for x in lst:
+            k = (x.get("work_id"), x.get("title"))
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(x)
+            if len(out) >= cap:
+                break
+        return out
+
+    supporting = _dedup(supporting, 6)
+    contradicting = _dedup(contradicting, 6)
+    scoop_risks = _dedup(scoop_risks, 4)
+
+    kill_ratio = len(contradicting) / max(len(supporting) + len(contradicting), 1)
+    recommended_action = (
+        "STRONG KILL / NARROW SIGNAL — review contradicting bounds immediately before committing resources."
+        if kill_ratio >= 0.55
+        else ("SHARPEN SCOPE — credible support exists, but explicit counter-evidence & recent works require tighter theoretical conditions."
+              if contradicting or scoop_risks
+              else "GREEN LIGHT — proceed to minimal falsification probe.")
+    )
+    fallback_brief = (
+        f"### Rapid Falsification Verdict\n**Recommendation:** {recommended_action}\n\n"
+        f"- **Supporting signals found:** {len(supporting)}\n"
+        f"- **Contradicting / Killer signals found:** {len(contradicting)}\n"
+        f"- **Recent Scoop-Risk papers (2024+):** {len(scoop_risks)}\n\n"
+        f"**Fastest Cheap Experiment to Kill/Validate:** Design a 1-day synthetic probe testing `{h_dict['falsification_criterion'][:180]}` before launching full-scale experiments."
+    )
+
+    yield {
+        "type": "step",
+        "id": "corpus",
+        "title": "Scan corpus for counter-evidence & scoop risk",
+        "status": "done",
+        "detail": f"{len(supporting)} supporting · {len(contradicting)} contradicting · {len(scoop_risks)} scoop-risk hits",
+        "elapsed_ms": elapsed_ms(),
+    }
+
+    sys_p = "You are a rigorous scholarly falsification auditor in Stacks & The Referee. Output structured Markdown with KaTeX math (`$...$`) where helpful."
+    usr_p = (
+        f"Hypothesis {h_dict['code']}: {h_dict['title']}\nClaim: {h_dict['claim']}\n"
+        f"Falsification criterion: {h_dict['falsification_criterion']}\n"
+        f"Supporting evidence: {json.dumps(supporting[:4])}\n"
+        f"Contradicting evidence: {json.dumps(contradicting[:4])}\n"
+        f"Scoop risk: {json.dumps(scoop_risks[:3])}\n"
+        "Give a sharp, concrete verdict: should they kill, narrow, or pursue this hypothesis, and what exact minimal falsification experiment should they run first?"
+    )
+
+    stress_brief = fallback_brief
+    model_used = "deterministic-engine"
+    thoughts = ""
+    async for ev in stream_with_llm(
+        cfg,
+        sys_p,
+        usr_p,
+        fallback_brief,
+        thinking_level="medium",
+        timeout_seconds=95,
+        task_label=f"Falsification audit · {h_dict['code']}",
+    ):
+        if ev.get("type") == "llm_done":
+            stress_brief = str(ev.get("text") or fallback_brief)
+            model_used = str(ev.get("model_used") or "deterministic-engine")
+            thoughts = str(ev.get("thoughts") or "")
+        else:
+            yield ev
+
+    now = datetime.now().strftime("%Y-%m-%d")
+    with db_session() as conn:
+        conn.execute(
+            """UPDATE hypotheses SET supporting_evidence_json = ?, contradicting_evidence_json = ?,
+               scoop_risk_json = ?, updated_at = ? WHERE id = ?""",
+            (json.dumps(supporting), json.dumps(contradicting), json.dumps(scoop_risks), now, hypothesis_id),
+        )
+
+    yield {
+        "type": "done",
+        "result": {
+            "hypothesis_id": hypothesis_id,
+            "recommended_action": recommended_action,
+            "supporting_evidence": supporting,
+            "contradicting_evidence": contradicting,
+            "scoop_risk": scoop_risks,
+            "stress_brief_markdown": stress_brief,
+            "model_used": model_used,
+        },
+        "thoughts": thoughts,
+        "elapsed_ms": elapsed_ms(),
     }
 
 

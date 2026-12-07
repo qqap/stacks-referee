@@ -27,6 +27,66 @@ async function req<T = any>(url: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+async function streamSse(
+  url: string,
+  body: Record<string, any> | undefined,
+  onEvent: (ev: any) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`${BASE}${url}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
+  if (res.status === 401) {
+    throw new Error('Cloudflare Access session expired — reload to sign in.');
+  }
+  if (!res.ok || !res.body) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      msg = data.detail || data.error || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const flushBlock = (block: string) => {
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload) continue;
+      try {
+        onEvent(JSON.parse(payload));
+      } catch {
+        // ignore partial heartbeat/comment
+      }
+    }
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) {
+      buf += decoder.decode();
+      if (buf.trim()) flushBlock(buf.replace(/\r\n/g, '\n'));
+      break;
+    }
+    buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+    let sepIdx: number;
+    while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+      const block = buf.slice(0, sepIdx);
+      buf = buf.slice(sepIdx + 2);
+      flushBlock(block);
+    }
+  }
+}
+
 export const api = {
   bootstrap: () => req('/api/bootstrap'),
 
@@ -80,6 +140,8 @@ export const api = {
   },
 
   explainEvent: (eventId: number) => req(`/api/events/${eventId}/explain`, { method: 'POST' }),
+  streamExplainEvent: (eventId: number, onEvent: (ev: any) => void, signal?: AbortSignal) =>
+    streamSse(`/api/events/${eventId}/explain/stream`, undefined, onEvent, signal),
 
   generateMemo: (body: {
     kind: string;
@@ -88,6 +150,17 @@ export const api = {
     title?: string;
     focus_prompt?: string;
   }) => req('/api/memos', { method: 'POST', body: JSON.stringify(body) }),
+  streamGenerateMemo: (
+    body: {
+      kind: string;
+      source_thinker_id: number;
+      target_thinker_id?: number | null;
+      title?: string;
+      focus_prompt?: string;
+    },
+    onEvent: (ev: any) => void,
+    signal?: AbortSignal
+  ) => streamSse('/api/memos/stream', body, onEvent, signal),
 
   // Cohorts
   createCohort: (body: any) => req('/api/cohorts', { method: 'POST', body: JSON.stringify(body) }),
@@ -95,6 +168,8 @@ export const api = {
     req(`/api/cohorts/${cohortId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   runCohortDossier: (cohortId: number, memberId: number) =>
     req(`/api/cohorts/${cohortId}/members/${memberId}/dossier`, { method: 'POST' }),
+  streamCohortDossier: (cohortId: number, memberId: number, onEvent: (ev: any) => void, signal?: AbortSignal) =>
+    streamSse(`/api/cohorts/${cohortId}/members/${memberId}/dossier/stream`, undefined, onEvent, signal),
 
   // Bundles
   listBundles: () => req('/api/bundles'),
@@ -141,11 +216,18 @@ export const api = {
   updateHypothesis: (id: number, body: any) => req(`/api/hypotheses/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteHypothesis: (id: number) => req(`/api/hypotheses/${id}`, { method: 'DELETE' }),
   stressTestHypothesis: (id: number) => req(`/api/hypotheses/${id}/stress-test`, { method: 'POST' }),
+  streamStressTestHypothesis: (id: number, onEvent: (ev: any) => void, signal?: AbortSignal) =>
+    streamSse(`/api/hypotheses/${id}/stress-test/stream`, undefined, onEvent, signal),
   verifyClaim: (passage: string, thinkerId?: number | null, workId?: number | null) =>
     req('/api/claims/verify', {
       method: 'POST',
       body: JSON.stringify({ passage, thinker_id: thinkerId ?? null, work_id: workId ?? null }),
     }),
+  streamVerifyClaim: (
+    body: { passage: string; thinker_id?: number | null; work_id?: number | null },
+    onEvent: (ev: any) => void,
+    signal?: AbortSignal
+  ) => streamSse('/api/claims/verify/stream', body, onEvent, signal),
 
   // ICLR Oral Studio
   getDraft: (id: number) => req(`/api/iclr/drafts/${id}`),
@@ -210,7 +292,7 @@ export const api = {
     }),
   clearChatHistory: (sessionId = 'default') =>
     req(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
-  streamChat: async (
+  streamChat: (
     params: {
       message: string;
       mode?: string;
@@ -221,66 +303,19 @@ export const api = {
     },
     onEvent: (ev: any) => void,
     signal?: AbortSignal
-  ) => {
-    const res = await fetch(`${BASE}/api/chat/stream`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({
+  ) =>
+    streamSse(
+      '/api/chat/stream',
+      {
         message: params.message,
         mode: params.mode ?? 'auto',
         model: params.model ?? 'gemini-4-neon',
         thinking_level: params.thinking_level ?? 'high',
         include_live_scholar: params.include_live_scholar ?? true,
         session_id: params.session_id ?? 'default',
-      }),
-      signal,
-    });
-    if (res.status === 401) {
-      throw new Error('Cloudflare Access session expired — reload to sign in.');
-    }
-    if (!res.ok || !res.body) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const data = await res.json();
-        msg = data.detail || data.error || msg;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    const flushBlock = (block: string) => {
-      for (const rawLine of block.split('\n')) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload) continue;
-        try {
-          onEvent(JSON.parse(payload));
-        } catch {
-          // ignore partial heartbeat/comment
-        }
-      }
-    };
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) {
-        buf += decoder.decode();
-        if (buf.trim()) flushBlock(buf.replace(/\r\n/g, '\n'));
-        break;
-      }
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-      let sepIdx: number;
-      while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
-        const block = buf.slice(0, sepIdx);
-        buf = buf.slice(sepIdx + 2);
-        flushBlock(block);
-      }
-    }
-  },
+      },
+      onEvent,
+      signal
+    ),
   saveLivePaper: (paper: any) => req('/api/ingest/live-paper', { method: 'POST', body: JSON.stringify(paper) }),
 };

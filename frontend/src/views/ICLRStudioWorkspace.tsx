@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -15,6 +15,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  AnalysisRunState,
+  LiveAnalysisProgress,
+  applyAnalysisStreamEvent,
+  createInitialAnalysisState,
+} from '../components/LiveAnalysisProgress';
+import { RichMarkdown } from '../components/RichMarkdown';
 import { BootstrapData } from '../types';
 
 interface Props {
@@ -40,7 +47,11 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
 
   // Inline passage verifier inside manuscript
   const [verifyRes, setVerifyRes] = useState<any | null>(null);
-  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyRun, setVerifyRun] = useState<AnalysisRunState | null>(null);
+  const verifyCtrl = useRef<AbortController | null>(null);
+  const verifyBusy = verifyRun?.status === 'running';
+
+  useEffect(() => () => verifyCtrl.current?.abort(), []);
 
   // Add Claim form
   const [newClaimText, setNewClaimText] = useState('');
@@ -114,15 +125,42 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
     handleSaveDraft(next);
   };
 
+  const cancelVerifyActiveSection = () => {
+    verifyCtrl.current?.abort();
+    verifyCtrl.current = null;
+    setVerifyRun((p) => (p ? { ...p, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - p.startedAt } : null));
+  };
+
   const handleVerifyActiveSection = async () => {
     const sec = sections[activeSecIdx];
     if (!sec) return;
-    setVerifyBusy(true);
+    verifyCtrl.current?.abort();
+    const ctrl = new AbortController();
+    verifyCtrl.current = ctrl;
+    setVerifyRun(
+      createInitialAnalysisState([
+        { id: 'corpus', title: 'Scan held corpus & citation passages (FTS5)', status: 'running' },
+        { id: 'llm', title: `Audit claims · ${sec.title}`, status: 'pending' },
+      ])
+    );
     try {
-      const res = await api.verifyClaim(sec.content);
-      setVerifyRes(res);
+      await api.streamVerifyClaim(
+        { passage: sec.content },
+        (ev) => {
+          setVerifyRun((p) => (p ? applyAnalysisStreamEvent(p, ev) : p));
+          if (ev.type === 'done' && ev.result) {
+            setVerifyRes(ev.result);
+          }
+        },
+        ctrl.signal
+      );
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setVerifyRun((p) =>
+        p ? { ...p, status: 'error', phase: 'error', error: err?.message || 'Section verification failed', elapsedMs: Date.now() - p.startedAt } : null
+      );
     } finally {
-      setVerifyBusy(false);
+      if (verifyCtrl.current === ctrl) verifyCtrl.current = null;
     }
   };
 
@@ -318,15 +356,39 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap }) => {
               className="w-full bg-[#0b0d13] border border-[#252d3e] rounded-md p-3.5 font-mono text-[12px] text-[#e4e7ec] leading-relaxed focus:outline-none focus:border-[#4f95ff]"
             />
 
-            {verifyRes && (
-              <div className="bg-[#0e121a] border border-[#2d3852] rounded-md p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px]">
+            {verifyRun && (verifyRun.status === 'running' || verifyRun.status === 'error' || verifyRun.status === 'cancelled') && (
+              <LiveAnalysisProgress
+                state={verifyRun}
+                title="Manuscript Section Claim Audit"
+                compact
+                onCancel={cancelVerifyActiveSection}
+                onRetry={handleVerifyActiveSection}
+              />
+            )}
+
+            {(verifyRes || verifyRun?.streamText) && (
+              <div className="bg-[#0e121a] border border-[#2d3852] rounded-md p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px] border-b border-[#1f2739] pb-1.5">
                   <span className="font-semibold text-[#9ec2ff] uppercase">
-                    Section Claim Audit · {verifyRes.verdict.replace(/_/g, ' ')} ({Math.round(verifyRes.confidence * 100)}%)
+                    {verifyRes
+                      ? `Section Claim Audit · ${verifyRes.verdict.replace(/_/g, ' ')} (${Math.round(verifyRes.confidence * 100)}%)`
+                      : 'Streaming Section Claim Audit…'}
                   </span>
-                  <button onClick={() => setVerifyRes(null)} className="text-[#7c8599] hover:text-white">×</button>
+                  <button
+                    onClick={() => {
+                      cancelVerifyActiveSection();
+                      setVerifyRes(null);
+                      setVerifyRun(null);
+                    }}
+                    className="text-[#7c8599] hover:text-white"
+                  >
+                    ×
+                  </button>
                 </div>
-                <div className="text-[12px] text-[#cfd5e2] whitespace-pre-wrap leading-relaxed">{verifyRes.analysis_markdown}</div>
+                <RichMarkdown
+                  content={verifyBusy && verifyRun?.streamText ? verifyRun.streamText : verifyRes?.analysis_markdown || verifyRun?.streamText || ''}
+                  compact
+                />
               </div>
             )}
           </div>

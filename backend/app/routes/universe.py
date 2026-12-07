@@ -1,7 +1,9 @@
+import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from app.db import db_session
 from app.models import CohortCreate, CohortMemberPatch, MemoCreate
@@ -11,10 +13,20 @@ from app.services.citation_engine import (
     get_citation_ledger,
     get_citation_universe,
     get_shared_universe,
+    stream_explain_citation_event,
+    stream_generate_memo_or_essay,
 )
 from app.services.hypothesis_engine import list_cohorts_for_thinker
 
 router = APIRouter(prefix="/api", tags=["universe"])
+
+
+def _sse_headers() -> Dict[str, str]:
+    return {
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
 
 
 @router.get("/universe/{thinker_id}")
@@ -102,6 +114,15 @@ async def api_explain_event(event_id: int) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail=str(e))
 
 
+@router.post("/events/{event_id}/explain/stream")
+async def api_explain_event_stream(event_id: int) -> StreamingResponse:
+    async def event_gen():
+        async for ev in stream_explain_citation_event(event_id):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=_sse_headers())
+
+
 @router.post("/memos")
 async def api_generate_memo(req: MemoCreate) -> Dict[str, Any]:
     with db_session() as conn:
@@ -116,6 +137,21 @@ async def api_generate_memo(req: MemoCreate) -> Dict[str, Any]:
             )
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/memos/stream")
+async def api_generate_memo_stream(req: MemoCreate) -> StreamingResponse:
+    async def event_gen():
+        async for ev in stream_generate_memo_or_essay(
+            kind=req.kind,
+            source_thinker_id=req.source_thinker_id,
+            target_thinker_id=req.target_thinker_id,
+            title=req.title,
+            focus_prompt=req.focus_prompt,
+        ):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=_sse_headers())
 
 
 @router.get("/cohorts/{source_thinker_id}")
@@ -210,3 +246,34 @@ async def api_run_cohort_dossier(cohort_id: int, member_id: int) -> Dict[str, An
             (memo["content_markdown"], member_id),
         )
         return {"member_id": member_id, "dossier_status": "done", "dossier_markdown": memo["content_markdown"], "model_used": memo["model_used"]}
+
+
+@router.post("/cohorts/{cohort_id}/members/{member_id}/dossier/stream")
+async def api_run_cohort_dossier_stream(cohort_id: int, member_id: int) -> StreamingResponse:
+    with db_session() as conn:
+        row = conn.execute(
+            """SELECT cm.*, c.source_thinker_id, c.phrase
+               FROM cohort_members cm JOIN cohorts c ON c.id = cm.cohort_id
+               WHERE cm.id = ? AND cm.cohort_id = ?""",
+            (member_id, cohort_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Cohort member not found")
+        src_tid = int(row["source_thinker_id"])
+        tgt_tid = int(row["member_thinker_id"])
+        focus = (
+            f"Cohort test dossier for '{row['phrase']}'. Lenses active: "
+            f"accuracy={bool(row['lens_accuracy'])}, reception={bool(row['lens_reception'])}, baselines={bool(row['lens_baselines'])}."
+        )
+
+    async def event_gen():
+        async for ev in stream_generate_memo_or_essay(
+            kind="citation_memo",
+            source_thinker_id=src_tid,
+            target_thinker_id=tgt_tid,
+            focus_prompt=focus,
+            cohort_member_id=member_id,
+        ):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=_sse_headers())

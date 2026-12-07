@@ -1,7 +1,10 @@
+import asyncio
+import json
 import os
 import re
 import sqlite3
-from typing import Dict, Tuple
+import time
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import httpx
 
@@ -44,12 +47,23 @@ async def synthesize_with_llm(
     system_prompt: str,
     user_prompt: str,
     fallback_text: str,
+    thinking_level: str = "medium",
 ) -> Tuple[str, str]:
     """
-    Calls the configured LLM provider (prioritizing google-antigravity SDK with gemini-4-neon);
+    Calls the configured LLM provider (prioritizing agy-cli / google-antigravity SDK);
     falls back cleanly to deterministic graph synthesis when unconfigured.
     """
     cfg = get_settings(conn)
+    return await _synthesize_with_cfg(cfg, system_prompt, user_prompt, fallback_text, thinking_level=thinking_level)
+
+
+async def _synthesize_with_cfg(
+    cfg: Dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+    fallback_text: str,
+    thinking_level: str = "medium",
+) -> Tuple[str, str]:
     provider = (cfg.get("llm_provider") or "agy-cli").lower().strip()
     api_key = (cfg.get("llm_api_key") or os.environ.get("GEMINI_API_KEY", "")).strip()
     model = (cfg.get("llm_model") or "gemini-4-neon-high").strip()
@@ -61,9 +75,10 @@ async def synthesize_with_llm(
         if provider == "agy-cli" and os.environ.get("STACKS_DISABLE_AGY_CLI_IN_TESTS", "0") != "1":
             from app.services.research_agent import resolve_agy_cli_model_slug, run_agy_cli_headless
 
-            slug = resolve_agy_cli_model_slug(model, "high")
+            base_model = re.sub(r"-(?:low|medium|high|xhigh)$", "", model.strip().lower())
+            slug = resolve_agy_cli_model_slug(base_model, thinking_level)
             full_p = f"{system_prompt}\n\nDo NOT invoke shell or file tools.\n\n{user_prompt}"
-            res = await run_agy_cli_headless(full_p, slug, timeout_seconds=120)
+            res = await run_agy_cli_headless(full_p, slug, timeout_seconds=90)
             if res and res.get("response"):
                 return res["response"], f"agy-credits:{res['model_slug']}"
 
@@ -100,7 +115,7 @@ async def synthesize_with_llm(
                 payload = {
                     "systemInstruction": {"parts": [{"text": system_prompt}]},
                     "contents": [{"parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}},
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": thinking_level.upper() if thinking_level in {"low", "medium", "high"} else "MEDIUM"}},
                 }
                 resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
                 if resp.status_code == 200:
@@ -172,3 +187,266 @@ async def synthesize_with_llm(
         pass
 
     return fallback_text, "deterministic-engine (fallback)"
+
+
+async def stream_with_llm(
+    cfg: Dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+    fallback_text: str,
+    *,
+    thinking_level: str = "low",
+    timeout_seconds: int = 90,
+    task_label: str = "Synthesize scholarly analysis",
+) -> AsyncIterator[Dict[str, Any]]:
+    """
+    Unified real-time streaming synthesis helper for inline citation forensics,
+    memos, cohort dossiers, claim re-reading, and hypothesis stress-tests.
+    Never holds a SQLite connection open; emits live steps, 1s heartbeats,
+    thought_delta, text_delta, and a terminal `llm_done` payload.
+    """
+    t0 = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int((time.monotonic() - t0) * 1000)
+
+    provider = (cfg.get("llm_provider") or "agy-cli").lower().strip()
+    api_key = (cfg.get("llm_api_key") or os.environ.get("GEMINI_API_KEY", "")).strip()
+    model = (cfg.get("llm_model") or "gemini-4-neon-high").strip()
+
+    # Deterministic offline / test-mode fast path
+    if (
+        provider == "none"
+        or (provider == "agy-cli" and os.environ.get("STACKS_DISABLE_AGY_CLI_IN_TESTS", "0") == "1")
+        or (provider in {"agy-sdk", "gemini", "openai", "anthropic"} and not api_key)
+    ):
+        yield {
+            "type": "step",
+            "id": "llm",
+            "title": f"{task_label} (Deterministic Graph Engine)",
+            "status": "done",
+            "detail": "Compiled directly from held citation-graph & FTS5 evidence",
+            "elapsed_ms": elapsed_ms(),
+        }
+        yield {"type": "text_delta", "delta": fallback_text}
+        yield {
+            "type": "llm_done",
+            "text": fallback_text,
+            "thoughts": "",
+            "model_used": "deterministic-engine",
+            "duration_seconds": round(elapsed_ms() / 1000.0, 2),
+            "usage": {},
+        }
+        return
+
+    # Real-time streaming path via official sandboxed `agy -p --output-format stream-json`
+    if provider == "agy-cli":
+        from app.services.research_agent import (
+            AGY_SANDBOX_DIR,
+            resolve_agy_cli_binary,
+            resolve_agy_cli_model_slug,
+        )
+
+        agy_bin = resolve_agy_cli_binary()
+        if agy_bin:
+            base_model = re.sub(r"-(?:low|medium|high|xhigh)$", "", model.strip().lower())
+            cli_slug = resolve_agy_cli_model_slug(base_model, thinking_level)
+            step_title = f"{task_label} · {cli_slug}"
+            yield {
+                "type": "step",
+                "id": "llm",
+                "title": step_title,
+                "status": "running",
+                "detail": "Connecting & reasoning over passage…",
+                "elapsed_ms": elapsed_ms(),
+            }
+            full_prompt = f"{system_prompt}\n\nDo NOT invoke any shell, file, or web tools.\n\n{user_prompt}"
+            AGY_SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
+            proc = await asyncio.create_subprocess_exec(
+                agy_bin,
+                "-p",
+                full_prompt,
+                "--model",
+                cli_slug,
+                "--output-format",
+                "stream-json",
+                "--disable-slash-commands",
+                "--print-timeout",
+                f"{timeout_seconds}s",
+                cwd=str(AGY_SANDBOX_DIR),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            chunks: List[str] = []
+            thoughts: List[str] = []
+            final_result: Optional[Dict[str, Any]] = None
+            first_thought = False
+            first_token = False
+            deadline = time.monotonic() + float(timeout_seconds + 12)
+
+            try:
+                assert proc.stdout is not None
+                while True:
+                    if time.monotonic() > deadline:
+                        yield {
+                            "type": "step",
+                            "id": "llm",
+                            "title": step_title,
+                            "status": "error",
+                            "detail": f"Timed out after {timeout_seconds}s — using graph fallback",
+                            "elapsed_ms": elapsed_ms(),
+                        }
+                        break
+                    try:
+                        line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        yield {
+                            "type": "heartbeat",
+                            "elapsed_ms": elapsed_ms(),
+                            "phase": "streaming" if first_token else ("thinking" if first_thought else "connecting"),
+                        }
+                        if proc.returncode is not None:
+                            break
+                        continue
+
+                    if not line_b:
+                        break
+                    line = line_b.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        evt = json.loads(line)
+                    except Exception:
+                        continue
+
+                    ev_name = evt.get("event")
+                    if ev_name == "step_update":
+                        su = evt.get("step_update") or {}
+                        th = su.get("thinking_delta") or su.get("thought_delta")
+                        td = su.get("text_delta")
+                        if th:
+                            if not first_thought:
+                                first_thought = True
+                                yield {
+                                    "type": "step",
+                                    "id": "llm",
+                                    "title": step_title,
+                                    "status": "running",
+                                    "detail": "Reasoning over passage & cited context…",
+                                    "elapsed_ms": elapsed_ms(),
+                                }
+                            thoughts.append(str(th))
+                            yield {"type": "thought_delta", "delta": str(th)}
+                        if td:
+                            if not first_token:
+                                first_token = True
+                                yield {
+                                    "type": "step",
+                                    "id": "llm",
+                                    "title": step_title,
+                                    "status": "running",
+                                    "detail": "Streaming grounded analysis…",
+                                    "elapsed_ms": elapsed_ms(),
+                                }
+                            chunks.append(str(td))
+                            yield {"type": "text_delta", "delta": str(td)}
+                    elif ev_name == "result":
+                        final_result = evt.get("result") or {}
+
+                await proc.wait()
+            finally:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+            streamed = "".join(chunks).strip()
+            final_text = str((final_result or {}).get("response") or "").strip() or streamed
+            thoughts_txt = "".join(thoughts).strip()[:3000]
+            if final_text:
+                usage = (final_result or {}).get("usage") or {}
+                out_t = int(usage.get("output_tokens") or 0)
+                th_t = int(usage.get("thinking_tokens") or 0)
+                dur = round(float((final_result or {}).get("duration_seconds") or (elapsed_ms() / 1000.0)), 2)
+                detail = f"{dur}s · {out_t} out / {th_t} think tok" if out_t else f"{dur}s"
+                yield {
+                    "type": "step",
+                    "id": "llm",
+                    "title": step_title,
+                    "status": "done",
+                    "detail": detail,
+                    "elapsed_ms": elapsed_ms(),
+                }
+                if not streamed:
+                    yield {"type": "text_delta", "delta": final_text}
+                yield {
+                    "type": "llm_done",
+                    "text": final_text,
+                    "thoughts": thoughts_txt,
+                    "model_used": f"agy-credits:{cli_slug} ({dur}s)",
+                    "duration_seconds": dur,
+                    "usage": usage,
+                }
+                return
+
+            yield {
+                "type": "step",
+                "id": "llm",
+                "title": step_title,
+                "status": "error",
+                "detail": "Fell back to deterministic citation analysis",
+                "elapsed_ms": elapsed_ms(),
+            }
+            yield {"type": "text_delta", "delta": fallback_text}
+            yield {
+                "type": "llm_done",
+                "text": fallback_text,
+                "thoughts": "",
+                "model_used": "deterministic-engine (fallback)",
+                "duration_seconds": round(elapsed_ms() / 1000.0, 2),
+                "usage": {},
+            }
+            return
+
+    # Non-CLI providers (Gemini, OpenAI, Anthropic, Ollama, agy-sdk): run async with 1s heartbeats
+    step_title = f"{task_label} · {provider}:{model}"
+    yield {
+        "type": "step",
+        "id": "llm",
+        "title": step_title,
+        "status": "running",
+        "detail": f"Requesting {provider}…",
+        "elapsed_ms": elapsed_ms(),
+    }
+    task = asyncio.create_task(_synthesize_with_cfg(cfg, system_prompt, user_prompt, fallback_text, thinking_level=thinking_level))
+    try:
+        while not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+            except asyncio.TimeoutError:
+                yield {"type": "heartbeat", "elapsed_ms": elapsed_ms(), "phase": "thinking"}
+        text, model_used = await task
+    finally:
+        if not task.done():
+            task.cancel()
+
+    dur = round(elapsed_ms() / 1000.0, 2)
+    yield {
+        "type": "step",
+        "id": "llm",
+        "title": step_title,
+        "status": "done",
+        "detail": f"{dur}s · {model_used}",
+        "elapsed_ms": elapsed_ms(),
+    }
+    yield {"type": "text_delta", "delta": text}
+    yield {
+        "type": "llm_done",
+        "text": text,
+        "thoughts": "",
+        "model_used": model_used,
+        "duration_seconds": dur,
+        "usage": {},
+    }

@@ -90,7 +90,7 @@ export const RichMarkdown: React.FC<Props> = ({ content, className = '', compact
   return (
     <div
       className={`${
-        compact ? 'text-[12.5px] leading-[1.6] space-y-2' : 'text-[13.5px] leading-[1.65] space-y-2.5'
+        compact ? 'text-[12.5px] leading-[1.62] space-y-2' : 'text-[13.5px] leading-[1.68] space-y-2.5'
       } text-[#e6ebf3] break-words rich-md-katex ${className}`}
     >
       <ReactMarkdown
@@ -98,35 +98,35 @@ export const RichMarkdown: React.FC<Props> = ({ content, className = '', compact
         rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-[18px] font-semibold text-white tracking-tight pt-2 pb-1 border-b border-[#252d3e] mt-3 first:mt-0">
+            <h1 className={`${compact ? 'text-[14.5px] pt-1 mt-2' : 'text-[18px] pt-2 mt-3'} font-semibold text-white tracking-tight pb-1 border-b border-[#252d3e] first:mt-0`}>
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-[15.5px] font-semibold text-[#f3f6fb] tracking-tight pt-2 pb-1 border-b border-[#222938] mt-3 first:mt-0">
+            <h2 className={`${compact ? 'text-[13.5px] pt-1 mt-2' : 'text-[15.5px] pt-2 mt-3'} font-semibold text-[#f3f6fb] tracking-tight pb-1 border-b border-[#222938] first:mt-0`}>
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-[14px] font-semibold text-[#9ec5ff] pt-1.5 mt-2 first:mt-0">
+            <h3 className={`${compact ? 'text-[12.5px] pt-1 mt-1.5' : 'text-[14px] pt-1.5 mt-2'} font-semibold text-[#9ec5ff] first:mt-0`}>
               {children}
             </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-[13px] font-semibold text-[#cbd5e1] pt-1 mt-1.5">{children}</h4>
+            <h4 className={`${compact ? 'text-[12px] pt-0.5 mt-1' : 'text-[13px] pt-1 mt-1.5'} font-semibold text-[#cbd5e1]`}>{children}</h4>
           ),
-          p: ({ children }) => <p className="text-[#e3e8f1] leading-[1.68]">{children}</p>,
+          p: ({ children }) => <p className={`${compact ? 'text-[#dce3ef] leading-[1.62]' : 'text-[#e3e8f1] leading-[1.68]'}`}>{children}</p>,
           strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
           em: ({ children }) => <em className="italic text-[#cbd5e1]">{children}</em>,
           ul: ({ children }) => (
-            <ul className="list-disc pl-5 space-y-1.5 text-[#dde3ee] marker:text-[#5aa0ff]">{children}</ul>
+            <ul className={`list-disc pl-4 ${compact ? 'space-y-1' : 'space-y-1.5'} text-[#dde3ee] marker:text-[#5aa0ff]`}>{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-5 space-y-1.5 text-[#dde3ee] marker:text-[#7ab3ff] marker:font-mono marker:text-[12px]">
+            <ol className={`list-decimal pl-4 ${compact ? 'space-y-1' : 'space-y-1.5'} text-[#dde3ee] marker:text-[#7ab3ff] marker:font-mono marker:text-[11.5px]`}>
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="leading-[1.6] pl-0.5">{children}</li>,
+          li: ({ children }) => <li className={`${compact ? 'leading-[1.58]' : 'leading-[1.62]'} pl-0.5`}>{children}</li>,
           blockquote: ({ children }) => (
             <blockquote className="border-l-2 border-[#4f95ff] bg-[#141a26] px-3.5 py-2 rounded-r-md text-[#cbd5e1] my-2">
               {children}

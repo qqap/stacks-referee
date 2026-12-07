@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
+import {
+  AnalysisRunState,
+  LiveAnalysisProgress,
+  applyAnalysisStreamEvent,
+  createInitialAnalysisState,
+} from './LiveAnalysisProgress';
 import { RichMarkdown } from './RichMarkdown';
 import { SchoolSummary, ThinkerSummary } from '../types';
 
@@ -30,7 +36,11 @@ export const CohortsPanel: React.FC<Props> = ({
   const [newPhrase, setNewPhrase] = useState('');
   const [newSchoolId, setNewSchoolId] = useState<number>(schools[0]?.id || 1);
   const [busyMemberId, setBusyMemberId] = useState<number | null>(null);
-  const [openDossier, setOpenDossier] = useState<{ name: string; markdown: string } | null>(null);
+  const [dossierRun, setDossierRun] = useState<AnalysisRunState | null>(null);
+  const [openDossier, setOpenDossier] = useState<{ memberId?: number; name: string; markdown: string; modelUsed?: string } | null>(null);
+  const dossierCtrl = useRef<AbortController | null>(null);
+
+  useEffect(() => () => dossierCtrl.current?.abort(), []);
 
   const cohort = cohorts[selectedIdx] || cohorts[0] || null;
 
@@ -55,14 +65,57 @@ export const CohortsPanel: React.FC<Props> = ({
     onRefresh();
   };
 
+  const cancelDossier = () => {
+    dossierCtrl.current?.abort();
+    dossierCtrl.current = null;
+    setBusyMemberId(null);
+    setDossierRun((prev) =>
+      prev ? { ...prev, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - prev.startedAt } : null
+    );
+  };
+
   const runDossier = async (memberId: number, name: string) => {
     if (!cohort) return;
+    dossierCtrl.current?.abort();
+    const ctrl = new AbortController();
+    dossierCtrl.current = ctrl;
     setBusyMemberId(memberId);
+    setOpenDossier({ memberId, name, markdown: '' });
+    setDossierRun(
+      createInitialAnalysisState([
+        { id: 'context', title: 'Compile cohort citation ledger & lenses', status: 'running' },
+        { id: 'llm', title: `Synthesize pair dossier · ${name}`, status: 'pending' },
+      ])
+    );
     try {
-      const res = await api.runCohortDossier(cohort.id, memberId);
-      setOpenDossier({ name, markdown: res.dossier_markdown });
-      onRefresh();
+      await api.streamCohortDossier(
+        cohort.id,
+        memberId,
+        (ev) => {
+          setDossierRun((prev) => (prev ? applyAnalysisStreamEvent(prev, ev) : prev));
+          if (ev.type === 'text_delta' && ev.delta) {
+            setOpenDossier((prev) => (prev ? { ...prev, markdown: prev.markdown + String(ev.delta) } : prev));
+          } else if (ev.type === 'done') {
+            setOpenDossier({
+              memberId,
+              name,
+              markdown: ev.dossier_markdown || ev.memo?.content_markdown || '',
+              modelUsed: ev.model_used,
+            });
+            onRefresh();
+          }
+        },
+        ctrl.signal
+      );
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setDossierRun((prev) =>
+        prev
+          ? { ...prev, status: 'error', phase: 'error', error: e?.message || 'Failed to synthesize dossier', elapsedMs: Date.now() - prev.startedAt }
+          : null
+      );
     } finally {
+      if (dossierCtrl.current === ctrl) dossierCtrl.current = null;
       setBusyMemberId(null);
     }
   };
@@ -312,16 +365,34 @@ export const CohortsPanel: React.FC<Props> = ({
           </div>
 
           {openDossier && (
-            <div className="bg-[#151824] border border-[#344061] rounded-lg p-4 space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="bg-[#141824] border border-[#344061] rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
                 <div className="font-semibold text-[#eef1f7] text-[13px]">
                   Cohort Pair Dossier: {sourceThinkerName} ↔ {openDossier.name}
+                  {openDossier.modelUsed && (
+                    <span className="ml-2 text-[10.5px] font-mono font-normal text-[#7c88a1]">{openDossier.modelUsed}</span>
+                  )}
                 </div>
-                <button onClick={() => setOpenDossier(null)} className="text-[11px] text-[#8b94a6] hover:text-white">
+                <button
+                  onClick={() => {
+                    cancelDossier();
+                    setOpenDossier(null);
+                  }}
+                  className="text-[11px] text-[#8b94a6] hover:text-white"
+                >
                   Close
                 </button>
               </div>
-              <RichMarkdown content={openDossier.markdown} compact />
+              {dossierRun && (dossierRun.status === 'running' || dossierRun.status === 'error' || dossierRun.status === 'cancelled') && (
+                <LiveAnalysisProgress
+                  state={dossierRun}
+                  title={`Pair Dossier · ${openDossier.name}`}
+                  compact
+                  onCancel={cancelDossier}
+                  onRetry={openDossier.memberId ? () => runDossier(openDossier.memberId!, openDossier.name) : undefined}
+                />
+              )}
+              {openDossier.markdown && <RichMarkdown content={openDossier.markdown} compact />}
             </div>
           )}
         </div>

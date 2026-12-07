@@ -107,19 +107,19 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0e1014] text-[#e4e7ec] flex flex-col">
-      {/* ================= MOROZOV OBSIDIAN TOP NAV BAR ================= */}
-      <header className="sticky top-0 z-30 h-12 bg-[#11141b]/95 backdrop-blur border-b border-[#202634] px-4 flex items-center justify-between gap-3">
+    <div className="min-h-screen surface-z0 text-[#e6ebf3] flex flex-col">
+      {/* ================= LIQUID GLASS SOVEREIGN TOP NAV BAR ================= */}
+      <header className="sticky top-0 z-30 h-11 surface-glass border-b px-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-4 min-w-0">
           {/* Brand mark */}
           <button
             onClick={() => setActiveTab('universe')}
             className="flex items-center gap-2 shrink-0 group"
           >
-            <span className="w-5 h-5 rounded bg-gradient-to-br from-[#5aa0ff] to-[#6366f1] flex items-center justify-center text-[11px] font-bold text-white shadow">
+            <span className="w-5 h-5 rounded-md bg-gradient-to-br from-[#5aa0ff] to-[#6366f1] flex items-center justify-center text-[11px] font-bold text-white shadow-sm">
               S
             </span>
-            <span className="font-semibold text-[14px] text-[#f1f4f9] tracking-tight">
+            <span className="font-semibold text-[13.5px] text-[#f3f6fb] tracking-tight">
               Stacks <span className="text-[#6d7688] font-normal">&amp;</span>{' '}
               <span className="text-[#8cc0ff]">Referee</span>
             </span>
@@ -140,16 +140,16 @@ export function App() {
               <button
                 key={id}
                 onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium whitespace-nowrap transition-all ${
                   activeTab === id
-                    ? 'bg-[#1b2336] text-white border border-[#30426b]'
-                    : 'text-[#9aa3b5] hover:text-white hover:bg-[#161a24] border border-transparent'
+                    ? 'bg-[#1d2840]/90 text-white border border-[#3a548a] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                    : 'text-[#9aa6be] hover:text-white hover:bg-white/[0.05] border border-transparent'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 opacity-80" />
+                <Icon className="w-3.5 h-3.5 opacity-85" />
                 <span>{label}</span>
                 {badge !== null && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-[#131824] text-[#7ab3ff] text-[10px] tabular-nums">
+                  <span className="px-1.5 py-0.2 rounded-full bg-[#121826] text-[#85b8ff] text-[10px] tabular-nums">
                     {badge}
                   </span>
                 )}
@@ -162,11 +162,11 @@ export function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => setCmdOpen(true)}
-            className="hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#141822] border border-[#242b3a] hover:border-[#394560] text-[11.5px] text-[#8b94a6]"
+            className="hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-white/[0.04] border border-white/10 hover:border-white/20 text-[11.5px] text-[#98a4bc] hover:text-white transition-colors"
           >
             <Search className="w-3 h-3" />
             <span>Go to…</span>
-            <kbd className="px-1 rounded bg-[#1d2230] text-[10px] text-[#aeb6c7] font-mono">Ctrl K</kbd>
+            <kbd className="px-1 rounded bg-[#1a2030] text-[10px] text-[#b8c2d4] font-mono">Ctrl K</kbd>
           </button>
 
           <button
@@ -174,7 +174,7 @@ export function App() {
               setIngestTab('arxiv');
               setIngestOpen(true);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1b2740] border border-[#324c7d] hover:bg-[#233354] text-[#9ec2ff] text-[11.5px] font-medium"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1a2946] border border-[#34548c] hover:bg-[#23375e] text-[#a6ccff] hover:text-white text-[11.5px] font-medium transition-colors"
           >
             <Plus className="w-3.5 h-3.5" /> Ingest / Harvest
           </button>
@@ -185,7 +185,7 @@ export function App() {
               setIngestOpen(true);
             }}
             title="AI Provider & Harvester Settings"
-            className="p-1.5 rounded-md bg-[#141822] border border-[#242b3a] text-[#8b94a6] hover:text-white"
+            className="p-1.5 rounded-md bg-white/[0.04] border border-white/10 text-[#98a4bc] hover:text-white hover:border-white/20 transition-colors"
           >
             <Settings className="w-3.5 h-3.5" />
           </button>

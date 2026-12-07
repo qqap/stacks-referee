@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -16,6 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  AnalysisRunState,
+  LiveAnalysisProgress,
+  applyAnalysisStreamEvent,
+  createInitialAnalysisState,
+} from '../components/LiveAnalysisProgress';
+import { RichMarkdown } from '../components/RichMarkdown';
 import { BootstrapData, Bundle, WorkRow } from '../types';
 
 interface Props {
@@ -170,14 +177,49 @@ export const LibraryWorkspace: React.FC<Props> = ({
     onRefreshBootstrap();
   };
 
-  const handleVerifyClaim = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const [claimRun, setClaimRun] = useState<AnalysisRunState | null>(null);
+  const claimCtrl = useRef<AbortController | null>(null);
+
+  useEffect(() => () => claimCtrl.current?.abort(), []);
+
+  const cancelVerifyClaim = () => {
+    claimCtrl.current?.abort();
+    claimCtrl.current = null;
+    setClaimBusy(false);
+    setClaimRun((p) => (p ? { ...p, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - p.startedAt } : null));
+  };
+
+  const handleVerifyClaim = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!claimText.trim()) return;
+    claimCtrl.current?.abort();
+    const ctrl = new AbortController();
+    claimCtrl.current = ctrl;
     setClaimBusy(true);
+    setClaimRun(
+      createInitialAnalysisState([
+        { id: 'corpus', title: 'Scan held corpus & citation passages (FTS5)', status: 'running' },
+        { id: 'llm', title: 'Verify claim against held copies', status: 'pending' },
+      ])
+    );
     try {
-      const res = await api.verifyClaim(claimText.trim(), selectedThinkerId);
-      setClaimResult(res);
+      await api.streamVerifyClaim(
+        { passage: claimText.trim(), thinker_id: selectedThinkerId },
+        (ev) => {
+          setClaimRun((p) => (p ? applyAnalysisStreamEvent(p, ev) : p));
+          if (ev.type === 'done' && ev.result) {
+            setClaimResult(ev.result);
+          }
+        },
+        ctrl.signal
+      );
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setClaimRun((p) =>
+        p ? { ...p, status: 'error', phase: 'error', error: err?.message || 'Claim verification failed', elapsedMs: Date.now() - p.startedAt } : null
+      );
     } finally {
+      if (claimCtrl.current === ctrl) claimCtrl.current = null;
       setClaimBusy(false);
     }
   };
@@ -567,9 +609,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     <div className="font-semibold text-[#eef1f7] underline decoration-[#344059]">
                       {profile.cites_summary.essay.title}
                     </div>
-                    <div className="text-[#c0c7d6] whitespace-pre-wrap leading-relaxed text-[11.5px]">
-                      {profile.cites_summary.essay.content_markdown}
-                    </div>
+                    <RichMarkdown content={profile.cites_summary.essay.content_markdown} compact />
                   </div>
                 </div>
               )}
@@ -660,24 +700,37 @@ export const LibraryWorkspace: React.FC<Props> = ({
                 </div>
               </form>
 
-              {claimResult && (
-                <div className="bg-[#0e1118] border border-[#2a3347] rounded-md p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
-                        claimResult.verdict === 'supported'
-                          ? 'bg-[#122b22] text-[#4ade80] border border-[#1e4d3b]'
-                          : 'bg-[#331a21] text-[#fda4af] border border-[#592935]'
-                      }`}
-                    >
-                      {claimResult.verdict.replace(/_/g, ' ')} · {Math.round(claimResult.confidence * 100)}% confidence
-                    </span>
-                    <span className="text-[10.5px] text-[#7c8599]">{claimResult.model_used}</span>
-                  </div>
-                  <div className="text-[12px] text-[#cfd5e2] whitespace-pre-wrap leading-relaxed">
-                    {claimResult.analysis_markdown}
-                  </div>
-                  {claimResult.matched_passages?.length > 0 && (
+              {claimRun && (claimRun.status === 'running' || claimRun.status === 'error' || claimRun.status === 'cancelled') && (
+                <LiveAnalysisProgress
+                  state={claimRun}
+                  title="Claim Re-Reader Verification"
+                  compact
+                  onCancel={cancelVerifyClaim}
+                  onRetry={() => handleVerifyClaim()}
+                />
+              )}
+
+              {(claimResult || claimRun?.streamText) && (
+                <div className="bg-[#0e1118] border border-[#2a3347] rounded-md p-3.5 space-y-2">
+                  {claimResult && (
+                    <div className="flex items-center justify-between">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
+                          claimResult.verdict === 'supported'
+                            ? 'bg-[#122b22] text-[#4ade80] border border-[#1e4d3b]'
+                            : 'bg-[#331a21] text-[#fda4af] border border-[#592935]'
+                        }`}
+                      >
+                        {claimResult.verdict.replace(/_/g, ' ')} · {Math.round(claimResult.confidence * 100)}% confidence
+                      </span>
+                      <span className="text-[10.5px] font-mono text-[#7c8599]">{claimResult.model_used}</span>
+                    </div>
+                  )}
+                  <RichMarkdown
+                    content={claimBusy && claimRun?.streamText ? claimRun.streamText : claimResult?.analysis_markdown || claimRun?.streamText || ''}
+                    compact
+                  />
+                  {claimResult?.matched_passages?.length > 0 && (
                     <div className="space-y-1.5 pt-2 border-t border-[#1e2432]">
                       <div className="text-[10.5px] uppercase tracking-wider text-[#7c8599]">Matched Ground-Truth Passages</div>
                       {claimResult.matched_passages.slice(0, 3).map((p: any) => (

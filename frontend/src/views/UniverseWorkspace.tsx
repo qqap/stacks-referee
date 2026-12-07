@@ -1,8 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PenLine, RotateCcw, Sparkles, Star } from 'lucide-react';
 import { api } from '../api';
 import { CitationLedgerDrawer } from '../components/CitationLedgerDrawer';
 import { CohortsPanel } from '../components/CohortsPanel';
+import {
+  AnalysisRunState,
+  LiveAnalysisProgress,
+  applyAnalysisStreamEvent,
+  createInitialAnalysisState,
+} from '../components/LiveAnalysisProgress';
 import { PolarUniverseChart } from '../components/PolarUniverseChart';
 import { RichMarkdown } from '../components/RichMarkdown';
 import { SharedUniverseChart } from '../components/SharedUniverseChart';
@@ -50,7 +56,12 @@ export const UniverseWorkspace: React.FC<Props> = ({
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [pinnedKeys, setPinnedKeys] = useState<Record<string, boolean>>({});
-  const [synthBusy, setSynthBusy] = useState(false);
+  const [synthRun, setSynthRun] = useState<AnalysisRunState | null>(null);
+  const [synthKind, setSynthKind] = useState<'universe_essay' | 'shared_essay' | null>(null);
+  const synthCtrl = useRef<AbortController | null>(null);
+  const synthBusy = synthRun?.status === 'running';
+
+  useEffect(() => () => synthCtrl.current?.abort(), []);
 
   const loadUniverse = async () => {
     setLoading(true);
@@ -130,17 +141,49 @@ export const UniverseWorkspace: React.FC<Props> = ({
     }
   };
 
+  const cancelEssay = () => {
+    synthCtrl.current?.abort();
+    synthCtrl.current = null;
+    setSynthRun((prev) =>
+      prev ? { ...prev, status: 'cancelled', phase: 'cancelled', elapsedMs: Date.now() - prev.startedAt } : null
+    );
+  };
+
   const synthesizeEssay = async (kind: 'universe_essay' | 'shared_essay') => {
-    setSynthBusy(true);
+    synthCtrl.current?.abort();
+    const ctrl = new AbortController();
+    synthCtrl.current = ctrl;
+    setSynthKind(kind);
+    setSynthRun(
+      createInitialAnalysisState([
+        { id: 'context', title: 'Compile citation-universe metrics & flanks', status: 'running' },
+        { id: 'llm', title: kind === 'shared_essay' ? 'Synthesize shared universe essay' : 'Synthesize citation universe essay', status: 'pending' },
+      ])
+    );
     try {
-      await api.generateMemo({
-        kind,
-        source_thinker_id: thinkerId,
-        target_thinker_id: kind === 'shared_essay' ? compareWithId : null,
-      });
-      loadUniverse();
+      await api.streamGenerateMemo(
+        {
+          kind,
+          source_thinker_id: thinkerId,
+          target_thinker_id: kind === 'shared_essay' ? compareWithId : null,
+        },
+        (ev) => {
+          setSynthRun((prev) => (prev ? applyAnalysisStreamEvent(prev, ev) : prev));
+          if (ev.type === 'done') {
+            loadUniverse();
+          }
+        },
+        ctrl.signal
+      );
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) return;
+      setSynthRun((prev) =>
+        prev
+          ? { ...prev, status: 'error', phase: 'error', error: e?.message || 'Failed to synthesize essay', elapsedMs: Date.now() - prev.startedAt }
+          : null
+      );
     } finally {
-      setSynthBusy(false);
+      if (synthCtrl.current === ctrl) synthCtrl.current = null;
     }
   };
 
@@ -509,13 +552,22 @@ export const UniverseWorkspace: React.FC<Props> = ({
                 <button
                   onClick={() => synthesizeEssay('shared_essay')}
                   disabled={synthBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#1d2840] border border-[#344e80] text-[#8bc0ff] text-[11.5px]"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#1d2840] border border-[#344e80] text-[#8bc0ff] text-[11.5px] disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" /> {synthBusy ? 'Synthesizing…' : 'Synthesize / Refresh Essay'}
                 </button>
               </div>
+              {synthKind === 'shared_essay' && synthRun && (synthRun.status === 'running' || synthRun.status === 'error' || synthRun.status === 'cancelled') && (
+                <LiveAnalysisProgress
+                  state={synthRun}
+                  title="Shared Citation Universe Essay"
+                  onCancel={cancelEssay}
+                  onRetry={() => synthesizeEssay('shared_essay')}
+                />
+              )}
               <RichMarkdown
                 content={
+                  (synthKind === 'shared_essay' && synthRun?.streamText) ||
                   sharedData.essay?.content_markdown ||
                   'Click **Synthesize / Refresh Essay** to generate a comparative synthesis of the shared canon and exclusive flanks.'
                 }
@@ -748,13 +800,22 @@ export const UniverseWorkspace: React.FC<Props> = ({
                 <button
                   onClick={() => synthesizeEssay('universe_essay')}
                   disabled={synthBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#1d2840] border border-[#344e80] text-[#8bc0ff] text-[11.5px]"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#1d2840] border border-[#344e80] text-[#8bc0ff] text-[11.5px] disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" /> {synthBusy ? 'Synthesizing…' : 'Synthesize / Update Essay'}
                 </button>
               </div>
+              {synthKind === 'universe_essay' && synthRun && (synthRun.status === 'running' || synthRun.status === 'error' || synthRun.status === 'cancelled') && (
+                <LiveAnalysisProgress
+                  state={synthRun}
+                  title="Citation Universe Essay"
+                  onCancel={cancelEssay}
+                  onRetry={() => synthesizeEssay('universe_essay')}
+                />
+              )}
               <RichMarkdown
                 content={
+                  (synthKind === 'universe_essay' && synthRun?.streamText) ||
                   universeData.essay?.content_markdown ||
                   'Click **Synthesize / Update Essay** to build an analytical synthesis of this citation universe.'
                 }

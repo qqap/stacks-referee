@@ -3,10 +3,16 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 
 from app.db import db_session, json_loads
 from app.models import ClaimVerifyRequest, HypothesisCreate, HypothesisUpdate
-from app.services.hypothesis_engine import stress_test_hypothesis, verify_claim_passage
+from app.services.hypothesis_engine import (
+    stream_stress_test_hypothesis,
+    stream_verify_claim_passage,
+    stress_test_hypothesis,
+    verify_claim_passage,
+)
 
 router = APIRouter(prefix="/api", tags=["hypotheses"])
 
@@ -128,7 +134,33 @@ async def api_stress_test(hypothesis_id: int) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail=str(e))
 
 
+@router.post("/hypotheses/{hypothesis_id}/stress-test/stream")
+async def api_stress_test_stream(hypothesis_id: int) -> StreamingResponse:
+    async def event_gen():
+        async for ev in stream_stress_test_hypothesis(hypothesis_id):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/claims/verify")
 async def api_verify_claim(req: ClaimVerifyRequest) -> Dict[str, Any]:
     with db_session() as conn:
         return await verify_claim_passage(conn, req.passage, req.thinker_id, req.work_id)
+
+
+@router.post("/claims/verify/stream")
+async def api_verify_claim_stream(req: ClaimVerifyRequest) -> StreamingResponse:
+    async def event_gen():
+        async for ev in stream_verify_claim_passage(req.passage, req.thinker_id, req.work_id):
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )

@@ -208,6 +208,7 @@ export interface CitationLedgerData {
     venue: string;
     events: {
       id: number;
+      cited_work_id?: number | null;
       cited_title: string;
       cited_year: number;
       where_loc: string;
