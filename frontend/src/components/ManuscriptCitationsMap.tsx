@@ -8,6 +8,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from './AppOverlayContext';
 
 interface UnitMeta {
   id: string;
@@ -123,6 +124,7 @@ export const ManuscriptCitationsMap: React.FC<Props> = ({
   onEditChapter,
   onOpenUniverse,
 }) => {
+  const { showToast } = useAppOverlay();
   const [data, setData] = useState<CitationsMapPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'map' | 'person' | 'chapter'>('map');
@@ -165,12 +167,25 @@ export const ManuscriptCitationsMap: React.FC<Props> = ({
 
   const handleToggleSignoff = async (person: PersonRow) => {
     setSignoffBusyKey(person.key);
+    const nextState = !person.signed_off;
     try {
       const next = await api.signoffCitationPerson(draftId, {
         person_key: person.key,
-        signed_off: !person.signed_off,
+        signed_off: nextState,
       });
       setData(next);
+      showToast({
+        message: nextState ? `Signed off ${person.name}` : `Reopened review for ${person.name}`,
+        tone: nextState ? 'success' : 'info',
+        undoLabel: 'Undo',
+        onUndo: async () => {
+          const reverted = await api.signoffCitationPerson(draftId, {
+            person_key: person.key,
+            signed_off: !nextState,
+          });
+          setData(reverted);
+        },
+      });
     } finally {
       setSignoffBusyKey(null);
     }

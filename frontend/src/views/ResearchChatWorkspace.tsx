@@ -99,6 +99,7 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
   const [agyStatus, setAgyStatus] = useState<any>(null);
   const [accessEmail, setAccessEmail] = useState<string>('');
   const [input, setInput] = useState('');
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [mode, setMode] = useState<'auto' | 'bridging' | 'compare' | 'falsify' | 'scholar' | 'verify' | 'iclr'>('auto');
   const [model, setModel] = useState<'gemini-4-neon' | 'gemini-4-carbon' | 'gemini-4-hydrogen' | 'claude-opus-5-5' | 'claude-sonnet-5-5'>('gemini-4-neon');
   const [thinkingLevel, setThinkingLevel] = useState<'low' | 'medium' | 'high' | 'xhigh'>('high');
@@ -454,17 +455,38 @@ export const ResearchChatWorkspace: React.FC<Props> = ({
               ? `Access Verified (${accessEmail})`
               : 'Sandboxed · Zero Shell/FS'}
           </div>
-          {messages.length > 0 && (
-            <button
-              onClick={async () => {
-                await api.clearChatHistory();
-                setMessages([]);
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#161a24] border border-[#262d3d] text-[#8b94a6] hover:text-[#fda4af]"
-            >
-              <Trash2 className="w-3 h-3" /> Clear
-            </button>
-          )}
+          {messages.length > 0 &&
+            (confirmClearChat ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#2d151a] border border-[#7f2b36] text-[11px]">
+                <span className="text-[#fecdd3]">Clear session?</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.clearChatHistory();
+                    setMessages([]);
+                    setConfirmClearChat(false);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[#b91c1c] hover:bg-[#dc2626] text-white font-medium"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearChat(false)}
+                  className="px-1.5 py-0.5 rounded bg-[#23262f] text-[#c8cad2] hover:text-white"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearChat(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1d2027] border border-[#2f3340] text-[#9a9da8] hover:text-[#fda4af] hover:border-[#632a34] transition-colors"
+              >
+                <Trash2 className="w-3 h-3" /> Clear chat
+              </button>
+            ))}
         </div>
       </div>
 

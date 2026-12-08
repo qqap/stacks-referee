@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from './AppOverlayContext';
 import { CitationPreviewRequest, PaperPdfPreviewDrawer } from './PaperPdfPreviewDrawer';
 import { BootstrapData } from '../types';
 
@@ -324,13 +325,28 @@ export const SchoolsCrossExam: React.FC<Props> = ({ bootstrap, onSelectThinker, 
     onRefreshBootstrap();
   };
 
-  const handleMemberChange = async (thinkerId: number, action: 'add' | 'remove') => {
+  const { showToast } = useAppOverlay();
+  const handleMemberChange = async (thinkerId: number, action: 'add' | 'remove', thinkerName?: string) => {
     if (!activeSchoolId) return;
-    const updated = await api.patchSchoolMember(activeSchoolId, { thinker_id: thinkerId, action });
+    const sid = activeSchoolId;
+    const sname = schoolDetail?.school?.name || 'school';
+    const updated = await api.patchSchoolMember(sid, { thinker_id: thinkerId, action });
     setSchoolDetail(updated);
     if (action === 'add') setAddThinkerId('');
     loadForest();
     onRefreshBootstrap();
+    if (action === 'remove') {
+      showToast({
+        message: `Removed ${thinkerName || 'thinker'} from ${sname}`,
+        undoLabel: 'Undo',
+        onUndo: async () => {
+          const restored = await api.patchSchoolMember(sid, { thinker_id: thinkerId, action: 'add' });
+          setSchoolDetail(restored);
+          loadForest();
+          onRefreshBootstrap();
+        },
+      });
+    }
   };
 
   const handleRunTriage = async (e: React.FormEvent) => {
@@ -798,7 +814,7 @@ export const SchoolsCrossExam: React.FC<Props> = ({ bootstrap, onSelectThinker, 
                     onClick={handleSaveMeta}
                     className="px-3 py-1 rounded bg-[#4f46e5] text-white text-[12px]"
                   >
-                    Save
+                    Save school
                   </button>
                   <button
                     type="button"
@@ -1023,8 +1039,8 @@ export const SchoolsCrossExam: React.FC<Props> = ({ bootstrap, onSelectThinker, 
                           {t.is_direct && (
                             <button
                               type="button"
-                              onClick={() => handleMemberChange(t.id, 'remove')}
-                              title="Remove thinker from school"
+                              onClick={() => handleMemberChange(t.id, 'remove', t.name)}
+                              title={`Remove ${t.name} from ${sch.name}`}
                               className="p-1 text-[#6d7688] hover:text-[#fda4af]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

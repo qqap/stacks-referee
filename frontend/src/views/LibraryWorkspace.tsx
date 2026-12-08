@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  FileText,
   FolderPlus,
   Plus,
   Search,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from '../components/AppOverlayContext';
 import {
   AnalysisRunState,
   LiveAnalysisProgress,
@@ -42,6 +44,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
   onOpenReferee,
   onRefreshBootstrap,
 }) => {
+  const { openPdfPreview, openInlineCitation, showToast } = useAppOverlay();
   // Search & faceted filter state
   const [q, setQ] = useState('');
   const [lookIn, setLookIn] = useState<'full_text' | 'metadata' | 'authors'>('full_text');
@@ -609,7 +612,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                     <div className="font-semibold text-[#eef1f7] underline decoration-[#344059]">
                       {profile.cites_summary.essay.title}
                     </div>
-                    <RichMarkdown content={profile.cites_summary.essay.content_markdown} compact />
+                    <RichMarkdown content={profile.cites_summary.essay.content_markdown} compact onPreviewCitation={openInlineCitation} />
                   </div>
                 </div>
               )}
@@ -729,6 +732,7 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   <RichMarkdown
                     content={claimBusy && claimRun?.streamText ? claimRun.streamText : claimResult?.analysis_markdown || claimRun?.streamText || ''}
                     compact
+                    onPreviewCitation={openInlineCitation}
                   />
                   {claimResult?.matched_passages?.length > 0 && (
                     <div className="space-y-1.5 pt-2 border-t border-[#1e2432]">
@@ -908,13 +912,31 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         <td className="py-2 px-2 text-[#8b94a6] truncate max-w-[140px]">{w.venue}</td>
                         <td className="py-2 px-2 text-right text-[#9aa3b5] tabular-nums">{w.citation_count.toLocaleString()}</td>
                         <td className="py-2 pr-3 pl-1 text-right">
-                          <button
-                            onClick={(e) => handleAddToBundle(e, w.id)}
-                            title={`Add to active bundle (${activeBundle?.name || 'Bundle'})`}
-                            className="p-1 rounded hover:bg-[#232c40] text-[#7c8599] hover:text-[#7ab3ff]"
-                          >
-                            <FolderPlus className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openPdfPreview({
+                                  kind: 'paper',
+                                  value: w.bib_key || w.title,
+                                  title: w.title,
+                                  paper: { work_id: w.id, bib_key: w.bib_key, arxiv_id: w.arxiv_id, title: w.title, year: w.year, venue: w.venue },
+                                });
+                              }}
+                              title={`Preview PDF of ${w.title}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#1f293e] hover:bg-[#2a3a58] border border-[#32466e] text-[10px] text-[#93c5fd] hover:text-white transition-colors"
+                            >
+                              <FileText className="w-2.5 h-2.5" /> PDF
+                            </button>
+                            <button
+                              onClick={(e) => handleAddToBundle(e, w.id)}
+                              title={`Add "${w.title}" to bundle (${activeBundle?.name || 'Bundle'})`}
+                              className="p-1 rounded hover:bg-[#232c40] text-[#7c8599] hover:text-[#7ab3ff]"
+                            >
+                              <FolderPlus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1034,9 +1056,22 @@ export const LibraryWorkspace: React.FC<Props> = ({
                         <button
                           onClick={async (e) => {
                             e.stopPropagation();
-                            await api.removeBundleItem(activeBundle.id, it.id);
+                            const removedWorkId = it.work_id;
+                            const removedTitle = it.title;
+                            const bundleId = activeBundle.id;
+                            const bundleName = activeBundle.name;
+                            await api.removeBundleItem(bundleId, it.id);
                             onRefreshBootstrap();
+                            showToast({
+                              message: `Removed "${removedTitle.slice(0, 42)}" from ${bundleName}`,
+                              undoLabel: 'Undo',
+                              onUndo: async () => {
+                                await api.addBundleItem(bundleId, removedWorkId);
+                                onRefreshBootstrap();
+                              },
+                            });
                           }}
+                          title={`Remove "${it.title}" from ${activeBundle.name}`}
                           className="opacity-0 group-hover:opacity-100 text-[#6d7688] hover:text-[#f43f5e] p-0.5"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -1100,9 +1135,33 @@ export const LibraryWorkspace: React.FC<Props> = ({
                   ))}
                 </div>
               </div>
-              <button onClick={() => setOpenWork(null)} className="p-1.5 rounded hover:bg-[#22293a] text-[#8b94a6] hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPdfPreview({
+                      kind: 'paper',
+                      value: openWork.work.bib_key || openWork.work.title,
+                      title: openWork.work.title,
+                      paper: {
+                        work_id: openWork.work.id,
+                        bib_key: openWork.work.bib_key,
+                        arxiv_id: openWork.work.arxiv_id,
+                        title: openWork.work.title,
+                        year: openWork.work.year,
+                        venue: openWork.work.venue,
+                        abstract: openWork.work.abstract,
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#1f293e] hover:bg-[#2a3a58] border border-[#324a78] text-[#93c5fd] hover:text-white text-[11.5px] font-medium"
+                >
+                  <FileText className="w-3.5 h-3.5" /> Preview PDF
+                </button>
+                <button onClick={() => setOpenWork(null)} className="p-1.5 rounded hover:bg-[#22293a] text-[#8b94a6] hover:text-white">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5">

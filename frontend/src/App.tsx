@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -14,8 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { AppOverlayProvider, useAppOverlay } from './components/AppOverlayContext';
 import { IngestAndSettingsModal } from './components/IngestAndSettingsModal';
-import { CitationPreviewRequest, PaperPdfPreviewDrawer } from './components/PaperPdfPreviewDrawer';
 import { BootstrapData, WorkRow } from './types';
 import { HypothesesWorkspace } from './views/HypothesesWorkspace';
 import { ICLRStudioWorkspace } from './views/ICLRStudioWorkspace';
@@ -27,6 +27,16 @@ import { UniverseWorkspace } from './views/UniverseWorkspace';
 type WorkspaceTab = 'chat' | 'universe' | 'library' | 'referee' | 'hypotheses' | 'iclr';
 
 export function App() {
+  const [reloadTick, setReloadTick] = useState(0);
+  return (
+    <AppOverlayProvider onSavedWork={() => setReloadTick((n) => n + 1)}>
+      <AppShell reloadTick={reloadTick} />
+    </AppOverlayProvider>
+  );
+}
+
+function AppShell({ reloadTick }: { reloadTick: number }) {
+  const { openPdfPreview } = useAppOverlay();
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
@@ -37,13 +47,13 @@ export function App() {
   const [profileThinkerId, setProfileThinkerId] = useState<number | null>(null);
   const [refereeThinkerId, setRefereeThinkerId] = useState<number>(1);
 
-  // Modals & Cmd+K command palette
+  // Modals & Cmd+K Universal Object Finder
   const [ingestOpen, setIngestOpen] = useState(false);
   const [ingestTab, setIngestTab] = useState<'arxiv' | 'pdf' | 'openalex' | 'bibtex' | 'settings'>('arxiv');
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [cmdWorks, setCmdWorks] = useState<WorkRow[]>([]);
-  const [pdfPreview, setPdfPreview] = useState<CitationPreviewRequest | null>(null);
+  const [cmdSelectedIdx, setCmdSelectedIdx] = useState(0);
 
   // Ctrl K universal object finder: Works are searched server-side (debounced)
   useEffect(() => {
@@ -85,7 +95,27 @@ export function App() {
 
   useEffect(() => {
     loadBootstrap();
-  }, []);
+  }, [reloadTick]);
+
+  // Flat keyboard-navigable object list for Ctrl+K (Direct Manipulation + Sovereign fluency)
+  const cmdItems = useMemo(() => {
+    if (!bootstrap) return [];
+    const q = cmdQuery.trim().toLowerCase();
+    const thinkers = bootstrap.thinkers
+      .filter((t) => !q || t.name.toLowerCase().includes(q))
+      .slice(0, q ? 6 : 8)
+      .map((t) => ({ kind: 'thinker' as const, key: `t-${t.id}`, item: t }));
+    const works = cmdWorks.map((w) => ({ kind: 'work' as const, key: `w-${w.id}`, item: w }));
+    const schools = (bootstrap.schools || [])
+      .filter((s: any) => q && String(s.name || '').toLowerCase().includes(q))
+      .slice(0, 5)
+      .map((s: any) => ({ kind: 'school' as const, key: `s-${s.id}`, item: s }));
+    return [...thinkers, ...works, ...schools];
+  }, [bootstrap, cmdQuery, cmdWorks]);
+
+  useEffect(() => {
+    setCmdSelectedIdx(0);
+  }, [cmdQuery, cmdOpen, cmdWorks.length]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -283,100 +313,164 @@ export function App() {
 
       {/* ================= CMD+K UNIVERSAL OBJECT FINDER (Thinkers · Works · Schools) ================= */}
       {cmdOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start justify-center pt-20 p-4" onClick={() => setCmdOpen(false)}>
-          <div className="surface-glass border rounded-xl w-full max-w-xl overflow-hidden animate-drawer-in" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-start justify-center pt-20 p-4" onClick={() => setCmdOpen(false)}>
+          <div className="surface-glass border rounded-xl w-full max-w-xl overflow-hidden animate-palette-in" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-white/10">
               <Command className="w-4 h-4 text-[#5aa0ff]" />
               <input
                 autoFocus
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setCmdSelectedIdx((i) => (cmdItems.length ? (i + 1) % cmdItems.length : 0));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setCmdSelectedIdx((i) => (cmdItems.length ? (i - 1 + cmdItems.length) % cmdItems.length : 0));
+                  } else if (e.key === 'Enter' && cmdItems[cmdSelectedIdx]) {
+                    e.preventDefault();
+                    const sel = cmdItems[cmdSelectedIdx];
+                    if (sel.kind === 'thinker') {
+                      openUniverseFor(sel.item.id, null);
+                    } else if (sel.kind === 'work') {
+                      const w = sel.item;
+                      openPdfPreview({
+                        kind: 'paper',
+                        value: w.bib_key || w.title,
+                        title: w.title,
+                        paper: { work_id: w.id, bib_key: w.bib_key, arxiv_id: w.arxiv_id, title: w.title, year: w.year, venue: w.venue },
+                      });
+                    } else if (sel.kind === 'school') {
+                      setActiveTab('referee');
+                    }
+                    setCmdOpen(false);
+                  }
+                }}
                 placeholder="Find a researcher, paper, or school of thought…"
-                className="flex-1 bg-transparent text-[13px] text-white focus:outline-none placeholder:text-[#6f7a90]"
+                className="flex-1 bg-transparent text-[13px] text-white focus:outline-none placeholder:text-[#7a7e8a]"
               />
-              <button onClick={() => setCmdOpen(false)} className="text-[#7c8599] hover:text-white"><X className="w-4 h-4" /></button>
+              <button onClick={() => setCmdOpen(false)} aria-label="Close finder" className="text-[#8e929e] hover:text-white"><X className="w-4 h-4" /></button>
             </div>
-            <div className="max-h-[60vh] overflow-y-auto p-2 space-y-3">
+            <div className="max-h-[58vh] overflow-y-auto p-2 space-y-2.5">
               {(() => {
-                const q = cmdQuery.trim().toLowerCase();
-                const thinkers = bootstrap.thinkers
-                  .filter((t) => !q || t.name.toLowerCase().includes(q))
-                  .slice(0, q ? 6 : 8);
-                const schools = (bootstrap.schools || [])
-                  .filter((s: any) => q && String(s.name || '').toLowerCase().includes(q))
-                  .slice(0, 5);
+                const thinkers = cmdItems.filter((x) => x.kind === 'thinker');
+                const works = cmdItems.filter((x) => x.kind === 'work');
+                const schools = cmdItems.filter((x) => x.kind === 'school');
                 const actionBtn = 'px-2 py-0.5 rounded text-[11px] transition-colors';
                 return (
                   <>
                     {thinkers.length > 0 && (
                       <div>
-                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Researchers</div>
-                        {thinkers.map((t) => (
-                          <div key={`t-${t.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
-                            <span className="text-[#eef1f7] font-medium truncate">{t.name}</span>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button onClick={() => { openUniverseFor(t.id, null); setCmdOpen(false); }} className={`${actionBtn} bg-[#1b2740] text-[#8cc0ff] hover:text-white`}>Universe</button>
-                              <button onClick={() => { setProfileThinkerId(t.id); setActiveTab('library'); setCmdOpen(false); }} className={`${actionBtn} bg-[#1c2130] text-[#cfd5e2] hover:text-white`}>Profile</button>
-                              <button onClick={() => { openRefereeFor(t.id); setCmdOpen(false); }} className={`${actionBtn} bg-[#221d38] text-[#c084fc] hover:text-white`}>Referee</button>
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#848894]">Researchers</div>
+                        {thinkers.map((entry) => {
+                          const flatIdx = cmdItems.indexOf(entry);
+                          const active = flatIdx === cmdSelectedIdx;
+                          const t = entry.item;
+                          return (
+                            <div
+                              key={entry.key}
+                              onMouseEnter={() => setCmdSelectedIdx(flatIdx)}
+                              onClick={() => { openUniverseFor(t.id, null); setCmdOpen(false); }}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-[12px] cursor-pointer transition-colors ${
+                                active ? 'bg-[#2a3142] ring-1 ring-[#5b9cf5]/40' : 'hover:bg-white/[0.05]'
+                              }`}
+                            >
+                              <span className="text-[#f1f1f4] font-medium truncate">{t.name}</span>
+                              <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                <button onClick={() => { openUniverseFor(t.id, null); setCmdOpen(false); }} className={`${actionBtn} bg-[#1f2c46] text-[#93c5fd] hover:text-white`}>Universe</button>
+                                <button onClick={() => { setProfileThinkerId(t.id); setActiveTab('library'); setCmdOpen(false); }} className={`${actionBtn} bg-[#23262f] text-[#d4d6de] hover:text-white`}>Profile</button>
+                                <button onClick={() => { openRefereeFor(t.id); setCmdOpen(false); }} className={`${actionBtn} bg-[#2b2038] text-[#d5a6f0] hover:text-white`}>Referee</button>
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 
-                    {cmdWorks.length > 0 && (
+                    {works.length > 0 && (
                       <div>
-                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Papers</div>
-                        {cmdWorks.map((w) => (
-                          <div key={`w-${w.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
-                            <div className="min-w-0">
-                              <div className="text-[#eef1f7] font-medium truncate">{w.title}</div>
-                              <div className="text-[10.5px] text-[#7c88a1] truncate">{w.authors_display} · {w.year}{w.venue ? ` · ${w.venue}` : ''}</div>
-                            </div>
-                            <button
-                              onClick={() => {
-                                setPdfPreview({
-                                  kind: 'paper',
-                                  value: w.bib_key || w.title,
-                                  title: w.title,
-                                  paper: { work_id: w.id, bib_key: w.bib_key, arxiv_id: w.arxiv_id, title: w.title, year: w.year, venue: w.venue },
-                                });
-                                setCmdOpen(false);
-                              }}
-                              className={`${actionBtn} shrink-0 inline-flex items-center gap-1 bg-[#182338] border border-[#2d4470] text-[#93c5fd] hover:text-white`}
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#848894]">Papers</div>
+                        {works.map((entry) => {
+                          const flatIdx = cmdItems.indexOf(entry);
+                          const active = flatIdx === cmdSelectedIdx;
+                          const w = entry.item;
+                          const openThisPdf = () => {
+                            openPdfPreview({
+                              kind: 'paper',
+                              value: w.bib_key || w.title,
+                              title: w.title,
+                              paper: { work_id: w.id, bib_key: w.bib_key, arxiv_id: w.arxiv_id, title: w.title, year: w.year, venue: w.venue },
+                            });
+                            setCmdOpen(false);
+                          };
+                          return (
+                            <div
+                              key={entry.key}
+                              onMouseEnter={() => setCmdSelectedIdx(flatIdx)}
+                              onClick={openThisPdf}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-[12px] cursor-pointer transition-colors ${
+                                active ? 'bg-[#2a3142] ring-1 ring-[#5b9cf5]/40' : 'hover:bg-white/[0.05]'
+                              }`}
                             >
-                              <FileText className="w-3 h-3" /> PDF
-                            </button>
-                          </div>
-                        ))}
+                              <div className="min-w-0">
+                                <div className="text-[#f1f1f4] font-medium truncate">{w.title}</div>
+                                <div className="text-[10.5px] text-[#8a8e99] truncate">{w.authors_display} · {w.year}{w.venue ? ` · ${w.venue}` : ''}</div>
+                              </div>
+                              <button
+                                onClick={(e) => { e.stopPropagation(); openThisPdf(); }}
+                                className={`${actionBtn} shrink-0 inline-flex items-center gap-1 bg-[#1e2940] border border-[#324a78] text-[#93c5fd] hover:text-white`}
+                              >
+                                <FileText className="w-3 h-3" /> PDF
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
                     {schools.length > 0 && (
                       <div>
-                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#7c88a1]">Schools of thought</div>
-                        {schools.map((s: any) => (
-                          <div key={`s-${s.id}`} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-white/[0.05] text-[12px]">
-                            <span className="text-[#eef1f7] font-medium truncate">{s.name}</span>
-                            <button onClick={() => { setActiveTab('referee'); setCmdOpen(false); }} className={`${actionBtn} shrink-0 bg-[#221d38] text-[#c084fc] hover:text-white`}>Open in Referee</button>
-                          </div>
-                        ))}
+                        <div className="px-2 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[#848894]">Schools of thought</div>
+                        {schools.map((entry) => {
+                          const flatIdx = cmdItems.indexOf(entry);
+                          const active = flatIdx === cmdSelectedIdx;
+                          const s = entry.item;
+                          return (
+                            <div
+                              key={entry.key}
+                              onMouseEnter={() => setCmdSelectedIdx(flatIdx)}
+                              onClick={() => { setActiveTab('referee'); setCmdOpen(false); }}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-[12px] cursor-pointer transition-colors ${
+                                active ? 'bg-[#2a3142] ring-1 ring-[#933bb5]/60' : 'hover:bg-white/[0.05]'
+                              }`}
+                            >
+                              <span className="text-[#f1f1f4] font-medium truncate">{s.name}</span>
+                              <button onClick={(e) => { e.stopPropagation(); setActiveTab('referee'); setCmdOpen(false); }} className={`${actionBtn} shrink-0 bg-[#2b2038] text-[#d5a6f0] hover:text-white`}>Open in Referee</button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
-                    {q && thinkers.length === 0 && cmdWorks.length === 0 && schools.length === 0 && (
-                      <div className="px-3 py-6 text-center text-[12px] text-[#7c88a1]">No researchers, papers, or schools match “{cmdQuery}”.</div>
+                    {cmdQuery.trim() && cmdItems.length === 0 && (
+                      <div className="px-3 py-6 text-center text-[12px] text-[#848894]">No researchers, papers, or schools match “{cmdQuery}”.</div>
                     )}
                   </>
                 );
               })()}
             </div>
+            <div className="px-3.5 py-1.5 border-t border-white/10 bg-black/20 flex items-center justify-between text-[10.5px] text-[#808490]">
+              <div className="flex items-center gap-3">
+                <span><kbd className="px-1 rounded bg-white/10 text-[#d0d3dc] font-mono">↑↓</kbd> select</span>
+                <span><kbd className="px-1 rounded bg-white/10 text-[#d0d3dc] font-mono">↵</kbd> open</span>
+                <span><kbd className="px-1 rounded bg-white/10 text-[#d0d3dc] font-mono">Esc</kbd> close</span>
+              </div>
+              <span className="tabular-nums">{cmdItems.length} shown</span>
+            </div>
           </div>
         </div>
       )}
-
-      {/* Z4 PDF preview opened from the Ctrl K finder */}
-      <PaperPdfPreviewDrawer request={pdfPreview} onClose={() => setPdfPreview(null)} />
     </div>
   );
 }

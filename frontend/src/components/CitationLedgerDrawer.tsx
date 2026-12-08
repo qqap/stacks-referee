@@ -658,8 +658,32 @@ export const CitationLedgerDrawer: React.FC<Props> = ({
 }) => {
   const [activeSide, setActiveSide] = useState<'primary' | 'secondary'>('primary');
   const [pdfPreview, setPdfPreview] = useState<CitationPreviewRequest | null>(null);
+  const [cachedLedger, setCachedLedger] = useState<CitationLedgerData | null>(ledger);
+  const [cachedSecondary, setCachedSecondary] = useState<CitationLedgerData | null | undefined>(secondaryLedger);
+  const [closing, setClosing] = useState(false);
+
+  const isOpen = Boolean(ledger || loading);
 
   useEffect(() => {
+    if (isOpen) {
+      setCachedLedger(ledger);
+      setCachedSecondary(secondaryLedger);
+      setClosing(false);
+      return;
+    }
+    if (cachedLedger) {
+      setClosing(true);
+      const t = window.setTimeout(() => {
+        setCachedLedger(null);
+        setCachedSecondary(null);
+        setClosing(false);
+      }, 180);
+      return () => window.clearTimeout(t);
+    }
+  }, [isOpen, ledger, secondaryLedger]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (pdfPreview) setPdfPreview(null);
@@ -668,25 +692,33 @@ export const CitationLedgerDrawer: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pdfPreview, onClose]);
+  }, [isOpen, pdfPreview, onClose]);
 
-  if (!ledger && !loading) return null;
+  const activePrimary = ledger ?? cachedLedger;
+  const activeSec = secondaryLedger ?? cachedSecondary;
+  if (!activePrimary && !loading) return null;
 
-  const shown = secondaryLedger && activeSide === 'secondary' ? secondaryLedger : ledger;
+  const shown = activeSec && activeSide === 'secondary' ? activeSec : activePrimary;
 
   return (
     <>
-      {/* Subtle Z2/Z3 backdrop scrim — click outside to dismiss */}
+      {/* Pure dimming backdrop scrim (zero glass-on-glass blur collision) */}
       <div
-        className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[2px] transition-opacity"
+        className={`fixed inset-0 z-30 transition-opacity duration-150 ${
+          closing ? 'bg-black/0 pointer-events-none' : 'bg-black/50'
+        }`}
         onClick={onClose}
       />
 
-      <aside className="fixed inset-y-0 right-0 z-40 w-full max-w-[540px] surface-drawer animate-drawer-in flex flex-col">
+      <aside
+        className={`fixed inset-y-0 right-0 z-40 w-full max-w-[540px] surface-drawer flex flex-col ${
+          closing ? 'animate-drawer-out' : 'animate-drawer-in'
+        }`}
+      >
         {/* Liquid Glass Floating Header Layer */}
         <div className="sticky top-0 z-10 surface-glass border-b px-4 py-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[10px] uppercase tracking-[0.12em] text-[#8392b0] font-semibold flex items-center gap-1.5">
+            <div className="text-[10px] uppercase tracking-[0.12em] text-[#8e929e] font-semibold flex items-center gap-1.5">
               <FileText className="w-3 h-3 text-[#5aa0ff]" />
               CITATION LEDGER
             </div>
@@ -697,37 +729,37 @@ export const CitationLedgerDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            title="Close drawer (Esc)"
-            className="p-1.5 rounded-md bg-[#181e2c]/80 hover:bg-[#232c40] border border-white/10 text-[#9aa6be] hover:text-white transition-colors"
+            title="Close citation ledger (Esc)"
+            className="p-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[#9aa6be] hover:text-white transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Dual-ledger toggle when opened from A ∩ B Shared Universe */}
-        {ledger && secondaryLedger && (
-          <div className="grid grid-cols-2 border-b border-white/10 bg-[#121621]/90 text-[11.5px]">
+        {activePrimary && activeSec && (
+          <div className="grid grid-cols-2 border-b border-white/10 bg-[#1d2027] text-[11.5px]">
             <button
               type="button"
               onClick={() => setActiveSide('primary')}
               className={`py-2 px-3 border-b-2 font-medium transition-colors ${
                 activeSide === 'primary'
-                  ? 'border-[#5aa0ff] text-white bg-[#172136]/50'
+                  ? 'border-[#5aa0ff] text-white bg-[#232833]'
                   : 'border-transparent text-[#8b94a6] hover:text-[#d0d6e2]'
               }`}
             >
-              {ledger.source.name.split(' ').slice(-1)[0]} ({ledger.total_events}×)
+              {activePrimary.source.name.split(' ').slice(-1)[0]} ({activePrimary.total_events}×)
             </button>
             <button
               type="button"
               onClick={() => setActiveSide('secondary')}
               className={`py-2 px-3 border-b-2 font-medium transition-colors ${
                 activeSide === 'secondary'
-                  ? 'border-[#5aa0ff] text-white bg-[#172136]/50'
+                  ? 'border-[#5aa0ff] text-white bg-[#232833]'
                   : 'border-transparent text-[#8b94a6] hover:text-[#d0d6e2]'
               }`}
             >
-              {secondaryLedger.source.name.split(' ').slice(-1)[0]} ({secondaryLedger.total_events}×)
+              {activeSec.source.name.split(' ').slice(-1)[0]} ({activeSec.total_events}×)
             </button>
           </div>
         )}

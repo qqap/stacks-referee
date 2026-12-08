@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText, Plus, Sparkles } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from './AppOverlayContext';
 import {
   AnalysisRunState,
   LiveAnalysisProgress,
@@ -28,6 +29,7 @@ export const CohortsPanel: React.FC<Props> = ({
   onRefresh,
   onOpenLedger,
 }) => {
+  const { openInlineCitation } = useAppOverlay();
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showPlan, setShowPlan] = useState(false);
   const [showMemo, setShowMemo] = useState(true);
@@ -392,7 +394,7 @@ export const CohortsPanel: React.FC<Props> = ({
                   onRetry={openDossier.memberId ? () => runDossier(openDossier.memberId!, openDossier.name) : undefined}
                 />
               )}
-              {openDossier.markdown && <RichMarkdown content={openDossier.markdown} compact />}
+              {openDossier.markdown && <RichMarkdown content={openDossier.markdown} compact onPreviewCitation={openInlineCitation} />}
             </div>
           )}
         </div>

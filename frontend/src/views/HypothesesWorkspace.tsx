@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertOctagon, CheckCircle2, Flame, Plus, ShieldAlert, Skull, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from '../components/AppOverlayContext';
 import {
   AnalysisRunState,
   LiveAnalysisProgress,
@@ -23,9 +24,11 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => {
+  const { openInlineCitation, showToast } = useAppOverlay();
   const [hypotheses, setHypotheses] = useState<Hypothesis[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [showCreate, setShowCreate] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   // Create form
   const [title, setTitle] = useState('');
@@ -135,6 +138,9 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
 
   const handleKill = async (id: number) => {
     if (!killReasonInput.trim()) return;
+    const prev = hypotheses.find((x) => x.id === id);
+    const prevStatus = prev?.status || 'active';
+    const prevConf = prev?.confidence ?? 0.5;
     await api.updateHypothesis(id, {
       status: 'killed',
       kill_reason: killReasonInput.trim(),
@@ -144,6 +150,16 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
     setKillReasonInput('');
     await load();
     onRefreshBootstrap();
+    showToast({
+      message: `Killed hypothesis ${prev?.code || `#${id}`}`,
+      tone: 'warning',
+      undoLabel: 'Restore',
+      onUndo: async () => {
+        await api.updateHypothesis(id, { status: prevStatus, kill_reason: '', confidence: prevConf });
+        await load();
+        onRefreshBootstrap();
+      },
+    });
   };
 
   const handleStatusChange = async (id: number, status: string) => {
@@ -350,7 +366,8 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
                   <select
                     value={h.status}
                     onChange={(e) => handleStatusChange(h.id, e.target.value)}
-                    className="bg-[#161a24] border border-[#2a3245] rounded px-2 py-1.5 text-[11px] text-[#c7cedc]"
+                    aria-label={`Status for ${h.code}`}
+                    className="bg-[#1d2027] border border-[#323642] rounded px-2 py-1.5 text-[11px] text-[#d6d8e0]"
                   >
                     <option value="active">active</option>
                     <option value="sharpened">sharpened</option>
@@ -358,16 +375,42 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
                     <option value="proven">proven</option>
                     <option value="killed">killed</option>
                   </select>
-                  <button
-                    onClick={async () => {
-                      await api.deleteHypothesis(h.id);
-                      load();
-                      onRefreshBootstrap();
-                    }}
-                    className="p-1.5 text-[#6d7688] hover:text-[#f43f5e]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <span className="w-px h-5 bg-[#2e323d] mx-0.5" />
+                  {confirmDeleteId === h.id ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2d151a] border border-[#7f2b36] text-[11px]">
+                      <span className="text-[#fecdd3]">Delete {h.code}?</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteHypothesis(h.id);
+                          setConfirmDeleteId(null);
+                          load();
+                          onRefreshBootstrap();
+                          showToast({ message: `Deleted hypothesis ${h.code}`, tone: 'info' });
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-[#b91c1c] hover:bg-[#dc2626] text-white font-medium"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-1.5 py-0.5 rounded bg-[#23262f] text-[#c8cad2] hover:text-white"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(h.id)}
+                      title={`Delete hypothesis ${h.code}`}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded border border-transparent hover:border-[#5e2730] hover:bg-[#261519] text-[11px] text-[#848894] hover:text-[#fda4af] transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete {h.code}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -489,6 +532,7 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
                         : brief?.stress_brief_markdown || stressRuns[h.id]?.streamText || ''
                     }
                     compact
+                    onPreviewCitation={openInlineCitation}
                   />
                 </div>
               )}
@@ -545,6 +589,7 @@ export const HypothesesWorkspace: React.FC<Props> = ({ onRefreshBootstrap }) => 
             <RichMarkdown
               content={claimBusy && claimRun?.streamText ? claimRun.streamText : claimCheck?.analysis_markdown || claimRun?.streamText || ''}
               compact
+              onPreviewCitation={openInlineCitation}
             />
           </div>
         )}

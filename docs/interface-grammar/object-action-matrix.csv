@@ -1,0 +1,23 @@
+object,verb,precondition,result_state,reversibility,signifier,signifier_kind,discovery_path
+obj-work,preview PDF,pdf_available or bib_key or arxiv_id,PDF preview drawer open (Z4),reversible (close / Esc),PDF pill button + inline \cite/arXiv/DOI pills,affordance,always visible on every Work card row & RichMarkdown citation
+obj-work,save to graph,held==false,held==true (in SQLite),reversible,Save to Graph button,affordance,always visible on external Work cards & PDF drawer
+obj-work,star,held==true,starred toggled,reversible (toggle),Star icon button,state,always visible in Library row
+obj-work,add to bundle,active bundle selected,Work in bundle,reversible (undo toast),+ Bundle button,affordance,visible in Library row
+obj-work,remove from bundle,Work in bundle,Work removed from bundle,reversible (undo toast),Remove icon with object title tooltip,affordance,visible in Bundle drawer
+obj-thinker,open citation ledger,outgoing or incoming events > 0,CitationLedger drawer open (Z3),reversible (close / Esc),Clickable node / row / name,affordance,direct click in Universe People or Referee
+obj-thinker,compare shared canon,second Thinker chosen,A intersect B split view,reversible (clear compare),Compare with selector,affordance,always visible in Universe header
+obj-thinker,jump via finder,any state,navigated to Thinker Universe/Profile/Referee,reversible,Ctrl+K object row + Enter,affordance,top bar Ctrl+K pill & keyboard shortcut
+obj-citation-event,explain citation,event exists,AnalysisRun streaming -> forensic Markdown saved,interruptible (Cancel) & repeatable,Explain this citation / Re-analyze citation pill button,affordance,always visible below passage in CitationLedger
+obj-school,toggle descendant cone,school has children,cone (+N sub) included in query,reversible (toggle),Glowing +N sub chip,state,always visible in Schools Cross-Exam picker
+obj-school,cross-examine schools,2+ entities selected,bridging paper matrix rendered,reversible,Cross-Examine button,affordance,always visible in Cross-Exam bar
+obj-school,save school edits,name non-empty,school updated in SQLite,reversible,Save school button,affordance,visible in School edit form
+obj-school,remove thinker from school,thinker in school,thinker unlinked,reversible (undo toast),Remove thinker button,affordance,visible in School Thinkers table
+obj-hypothesis,stress-test hypothesis,hypothesis exists,AnalysisRun streaming -> evidence & verdict updated,interruptible (Cancel),Corpus Falsification Stress-Test button,affordance,always visible on Hypothesis card
+obj-hypothesis,kill hypothesis,status!=killed & reason entered,status==killed (archived with strikethrough),reversible (undo toast / status select),Kill / Reject button + reason input,affordance,always visible on active Hypothesis card
+obj-hypothesis,delete hypothesis,2-step inline lockout confirmed,hypothesis permanently deleted,irreversible,Delete Hx? -> Confirm delete Hx / Cancel,lockout,isolated from status dropdown on Hypothesis card
+obj-manuscript,save and audit manuscript,manuscript loaded,draft persisted & Citations Map recounted,reversible,Save & Audit manuscript button + Unsaved badge + Ctrl+S,state,always visible in Manuscript Studio header
+obj-manuscript,add unit,manuscript loaded,new chapter/section appended,reversible,+ Add unit button,affordance,always visible in Draft Sections rail
+obj-manuscript-person,inspect by person,person named in manuscript,By person dossier open,reversible (back to Map),Row click in Citations Map + proportional name hover underline,affordance,direct click on any matrix row
+obj-manuscript-person,sign off person,person named in manuscript,signed_off toggled & need_work updated,reversible (undo toast / Reopen review),Sign off person / Reopen review button,state,always visible in By person header
+obj-analysis-run,cancel analysis,status==running,subprocess killed & stream aborted,reversible (Retry),Cancel button inside LiveAnalysisProgress,affordance,always visible while running
+obj-chat-turn,clear research session,2-step inline lockout confirmed,session history cleared,irreversible,Clear chat -> Confirm clear? / Cancel,lockout,top bar of Research Agent

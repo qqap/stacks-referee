@@ -165,11 +165,11 @@
   border: 1.5px dashed #d99b38 !important;
 }
 
-/* Fluid interruptible motion (Apple WWDC18) */
+/* Fluid interruptible symmetric motion (Apple WWDC18 + motion-spec.md) */
 @keyframes drawerSlideIn {
   from {
-    opacity: 0.6;
-    transform: translateX(22px);
+    opacity: 0.72;
+    transform: translateX(36px);
   }
   to {
     opacity: 1;
@@ -177,8 +177,53 @@
   }
 }
 
+@keyframes drawerSlideOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(36px);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes palettePopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .animate-drawer-in {
   animation: drawerSlideIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-drawer-out {
+  animation: drawerSlideOut 175ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.animate-toast-in {
+  animation: toastSlideIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-palette-in {
+  animation: palettePopIn 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes progressShimmer {
@@ -196,6 +241,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-drawer-in,
+  .animate-drawer-out,
+  .animate-toast-in,
+  .animate-palette-in,
   .animate-progress-shimmer {
     animation: none !important;
   }

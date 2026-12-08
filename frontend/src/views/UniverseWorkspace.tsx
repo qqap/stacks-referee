@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PenLine, RotateCcw, Sparkles, Star } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from '../components/AppOverlayContext';
 import { CitationLedgerDrawer } from '../components/CitationLedgerDrawer';
 import { CohortsPanel } from '../components/CohortsPanel';
 import {
@@ -32,6 +33,7 @@ export const UniverseWorkspace: React.FC<Props> = ({
   onChangeCompareWith,
   onPushToReferee,
 }) => {
+  const { openInlineCitation } = useAppOverlay();
   const [subTab, setSubTab] = useState<'universe' | 'people' | 'works' | 'timeline' | 'texts' | 'essay' | 'memos' | 'cohorts'>('universe');
   const [sharedTab, setSharedTab] = useState<'shared' | 'works' | 'essay'>('shared');
 
@@ -571,6 +573,7 @@ export const UniverseWorkspace: React.FC<Props> = ({
                   sharedData.essay?.content_markdown ||
                   'Click **Synthesize / Refresh Essay** to generate a comparative synthesis of the shared canon and exclusive flanks.'
                 }
+                onPreviewCitation={openInlineCitation}
               />
             </div>
           )}
@@ -819,6 +822,7 @@ export const UniverseWorkspace: React.FC<Props> = ({
                   universeData.essay?.content_markdown ||
                   'Click **Synthesize / Update Essay** to build an analytical synthesis of this citation universe.'
                 }
+                onPreviewCitation={openInlineCitation}
               />
             </div>
           )}
@@ -839,7 +843,7 @@ export const UniverseWorkspace: React.FC<Props> = ({
                     <div className="font-semibold text-[#eef1f7] text-[14px]">{m.title}</div>
                     <span className="text-[11px] text-[#7c8599]">{m.updated_at} · {m.model_used}</span>
                   </div>
-                  <RichMarkdown content={m.content_markdown} compact />
+                  <RichMarkdown content={m.content_markdown} compact onPreviewCitation={openInlineCitation} />
                 </div>
               ))}
             </div>

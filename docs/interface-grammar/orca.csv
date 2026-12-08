@@ -1,0 +1,54 @@
+kind,id,name,purpose,target,relation,cardinality,precondition,transition,reversibility,value_type,notes
+object,obj-work,Work,A scholarly paper book or preprint tracked in the corpus or live scholar search,,,,,,,,
+object,obj-thinker,Thinker,A cited or authoring researcher whose citation footprint and engagement depth are audited,,,,,,,,
+object,obj-citation-event,CitationEvent,An atomic quote-level citation passage linking one citing Work to one cited Work with stance and depth,,,,,,,,
+object,obj-school,School,A named intellectual tradition or subfield grouping Thinkers and optional child Schools,,,,,,,,
+object,obj-bundle,Bundle,A curated working shelf of Works grouped for a paper section or inquiry,,,,,,,,
+object,obj-cohort,Cohort,An adversarial test of a School or debate against one Thinker's citation ledger,,,,,,,,
+object,obj-hypothesis,Hypothesis,A falsifiable research claim tracked with explicit kill criteria and counter-evidence,,,,,,,,
+object,obj-manuscript,Manuscript,A multi-unit scholarly draft audited for live citations claims and person introductions,,,,,,,,
+object,obj-manuscript-unit,ManuscriptUnit,One chapter or section inside a Manuscript containing body prose and footnotes,,,,,,,,
+object,obj-manuscript-person,ManuscriptPerson,A person named in a Manuscript's body text or footnotes tracked for first-mention introduction and review sign-off,,,,,,,,
+object,obj-memo,Memo,A synthesized analytical note (citation memo universe essay shared essay or cohort dossier) grounded in citation events,,,,,,,,
+object,obj-analysis-run,AnalysisRun,An active or completed streaming LLM analysis job attached to a CitationEvent Memo Hypothesis or Claim,,,,,,,,
+object,obj-chat-turn,ChatTurn,A grounded research query and evidence-backed response inside a session,,,,,,,,
+relationship,rel-thinker-authors-work,Thinker authors Work,,obj-thinker,authors,n:m,,,,,join: work_authors
+relationship,rel-work-cites-work,Work cites Work via CitationEvent,,obj-work,cites,n:m,,,,,join: obj-citation-event
+relationship,rel-school-parent-school,School nests sub-School,,obj-school,contains,1:n,,,,,descendant cone (+N sub)
+relationship,rel-school-member-thinker,School groups Thinker,,obj-school,includes,n:m,,,,,join: school_members
+relationship,rel-bundle-holds-work,Bundle holds Work,,obj-bundle,holds,n:m,,,,,join: bundle_items
+relationship,rel-cohort-tests-school,Cohort tests School against Thinker,,obj-cohort,tests,n:1,,,,,members: cohort_members
+relationship,rel-hypothesis-evidenced-by-work,Hypothesis cites supporting/contradicting Work,,obj-hypothesis,evidenced_by,n:m,,,,,typed: support/contradict/scoop
+relationship,rel-manuscript-contains-unit,Manuscript contains ManuscriptUnit,,obj-manuscript,contains,1:n,,,,,ordered chapter sequence
+relationship,rel-manuscript-tracks-person,Manuscript tracks ManuscriptPerson,,obj-manuscript,tracks,1:n,,,,,persisted sign-off per (draft_id person_key)
+cta,cta-work-preview-pdf,Preview Work PDF,Inspect the primary PDF and metadata of any Work without leaving context,obj-work,,,work.pdf_available or work.arxiv_id or work.bib_key,closed->previewing,reversible (close drawer),,unified global Z4 drawer
+cta,cta-work-save-to-graph,Save Work to graph,Ingest an external OpenAlex/arXiv Work into local SQLite holdings,obj-work,,,work.held==false,external->held,reversible (unstar/remove),,
+cta,cta-work-star,Star Work,Bookmark a Work for rapid filtering,obj-work,,,work.held==true,unstarred<->starred,reversible (toggle),,
+cta,cta-work-add-bundle,Add Work to Bundle,File a Work into the active Bundle shelf,obj-work,,,bundle.selected,outside->in_bundle,reversible (undo toast),,
+cta,cta-work-remove-bundle,Remove Work from Bundle,Take a Work off a Bundle shelf without deleting the Work,obj-work,,,work in bundle,in_bundle->removed,reversible (undo toast),,
+cta,cta-thinker-open-ledger,Inspect Thinker CitationLedger,Open every atomic CitationEvent directed at a Thinker,obj-thinker,,,events>0,closed->open,reversible (close drawer),,
+cta,cta-thinker-compare,Compare Thinker shared canon,Inspect A intersect B shared citations against another Thinker,obj-thinker,,,thinker_b selected,single->shared,reversible (clear compare),,
+cta,cta-event-explain,Explain CitationEvent,Stream forensic analysis of a citation passage's technical role and caveats,obj-citation-event,,,event exists,indexed->streaming->analyzed,interruptible (cancel) & repeatable,,uses AnalysisRun
+cta,cta-school-cross-examine,Cross-examine Schools,Discover Works bridging 2+ Schools or descendant cones (+N sub),obj-school,,,selected>=2,idle->matrix,reversible (deselect),,
+cta,cta-school-save,Save School edits,Persist edited School name/description/parent hierarchy,obj-school,,,name non-empty,editing->saved,reversible (re-edit),,
+cta,cta-school-remove-member,Remove Thinker from School,Unlink a Thinker from a School roster,obj-school,,,member present,in_school->removed,reversible (undo toast),,
+cta,cta-hypothesis-stress-test,Stress-test Hypothesis,Stream corpus counter-evidence and scoop-risk audit for a Hypothesis,obj-hypothesis,,,hypothesis exists,idle->streaming->audited,interruptible (cancel),,uses AnalysisRun
+cta,cta-hypothesis-kill,Kill Hypothesis,Mark a Hypothesis falsified with an explicit kill reason,obj-hypothesis,,,status!=killed and reason non-empty,active->killed,reversible (undo toast or status change),,
+cta,cta-hypothesis-delete,Delete Hypothesis,Permanently remove a Hypothesis record from the ledger,obj-hypothesis,,,2-step lockout confirmed,exists->deleted,irreversible,,must name hypothesis code
+cta,cta-manuscript-save,Save and audit Manuscript,Commit edited Manuscript units and recompute citations and Citations Map,obj-manuscript,,,dirty==true or manual trigger,dirty->saved,reversible (re-edit),,Ctrl+S supported
+cta,cta-manuscript-add-unit,Add ManuscriptUnit,Append a new chapter or section unit to a Manuscript,obj-manuscript,,,manuscript loaded,n->n+1 units,reversible (remove empty),,
+cta,cta-manuscript-person-signoff,Sign off ManuscriptPerson,Mark a named person's introduction and review findings resolved,obj-manuscript-person,,,person in manuscript,open<->signed_off,reversible (undo toast or reopen),,
+cta,cta-analysis-cancel,Cancel AnalysisRun,Abort an in-flight streaming LLM subprocess immediately,obj-analysis-run,,,status==running,running->cancelled,reversible (retry),,AbortController + kill proc
+cta,cta-chat-clear,Clear research session,Delete all ChatTurns in the current research session,obj-chat-turn,,,2-step lockout confirmed,populated->empty,irreversible,,must confirm inline
+attribute,att-work-title,Work title,Identify a Work on sight,obj-work,,,,,text,read-only
+attribute,att-work-held,Work held status,Distinguish locally held copies from cited-only records,obj-work,,,,,boolean,system
+attribute,att-work-pdf-url,Work PDF preview source,Resolve same-origin cached or arXiv PDF stream,obj-work,,,,,url,system
+attribute,att-event-stance,CitationEvent stance,Encode rhetorical relationship (builds_on criticizes answers baseline),obj-citation-event,,,,,enum,editable
+attribute,att-event-depth,CitationEvent engagement depth,Encode depth (central substantive supporting passing),obj-citation-event,,,,,enum,editable
+attribute,att-event-explanation,CitationEvent forensic explanation,Grounded Markdown+KaTeX analysis of the passage,obj-citation-event,,,,,markdown,editable via AnalysisRun
+attribute,att-school-cone,School descendant cone,Include all child Schools (+N sub) in cross-examination,obj-school,,,,,boolean,toggleable
+attribute,att-hypothesis-status,Hypothesis status,Lifecycle state (active sharpened contested killed proven),obj-hypothesis,,,,,enum,editable
+attribute,att-manuscript-dirty,Manuscript dirty flag,Indicate unsaved edits before switching or leaving,obj-manuscript,,,,,boolean,system
+attribute,att-mperson-intro-state,ManuscriptPerson intro status,Whether first prose mention frames who the person is (introduced vs missing_intro),obj-manuscript-person,,,,,enum,computed
+attribute,att-mperson-signed-off,ManuscriptPerson sign-off,Editorial resolution state with timestamp,obj-manuscript-person,,,,,boolean,editable
+attribute,att-analysis-phase,AnalysisRun phase,Live phase (starting connecting thinking streaming done error cancelled),obj-analysis-run,,,,,enum,live-streamed

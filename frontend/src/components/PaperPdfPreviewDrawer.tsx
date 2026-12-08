@@ -16,6 +16,8 @@ interface Props {
 }
 
 export const PaperPdfPreviewDrawer: React.FC<Props> = ({ request, onClose, onSaved }) => {
+  const [renderedReq, setRenderedReq] = useState<CitationPreviewRequest | null>(request);
+  const [closing, setClosing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [meta, setMeta] = useState<any | null>(null);
   const [err, setErr] = useState('');
@@ -23,8 +25,25 @@ export const PaperPdfPreviewDrawer: React.FC<Props> = ({ request, onClose, onSav
   const [saving, setSaving] = useState(false);
   const [savedBib, setSavedBib] = useState('');
 
+  // Interruptible symmetric enter/exit (WWDC18): reopening mid-exit cancels exit immediately
   useEffect(() => {
-    if (!request) {
+    if (request) {
+      setRenderedReq(request);
+      setClosing(false);
+      return;
+    }
+    if (renderedReq) {
+      setClosing(true);
+      const t = window.setTimeout(() => {
+        setRenderedReq(null);
+        setClosing(false);
+      }, 180);
+      return () => window.clearTimeout(t);
+    }
+  }, [request]);
+
+  useEffect(() => {
+    if (!renderedReq) {
       setMeta(null);
       setErr('');
       setSavedBib('');
@@ -37,27 +56,26 @@ export const PaperPdfPreviewDrawer: React.FC<Props> = ({ request, onClose, onSav
     setShowAbstract(false);
 
     const params: any = {};
-    if (request.kind === 'bib_key') params.bib_key = request.value;
-    else if (request.kind === 'arxiv') params.arxiv_id = request.value;
-    else if (request.kind === 'doi') params.doi = request.value;
-    else if (request.paper) {
-      if (request.paper.work_id) params.work_id = request.paper.work_id;
-      if (request.paper.bib_key) params.bib_key = request.paper.bib_key;
-      if (request.paper.arxiv_id) params.arxiv_id = request.paper.arxiv_id;
-      if (request.paper.doi) params.doi = request.paper.doi;
-      if (request.paper.title) params.title = request.paper.title;
-    } else if (request.title) {
-      params.title = request.title;
+    if (renderedReq.kind === 'bib_key') params.bib_key = renderedReq.value;
+    else if (renderedReq.kind === 'arxiv') params.arxiv_id = renderedReq.value;
+    else if (renderedReq.kind === 'doi') params.doi = renderedReq.value;
+    else if (renderedReq.paper) {
+      if (renderedReq.paper.work_id) params.work_id = renderedReq.paper.work_id;
+      if (renderedReq.paper.bib_key) params.bib_key = renderedReq.paper.bib_key;
+      if (renderedReq.paper.arxiv_id) params.arxiv_id = renderedReq.paper.arxiv_id;
+      if (renderedReq.paper.doi) params.doi = renderedReq.paper.doi;
+      if (renderedReq.paper.title) params.title = renderedReq.paper.title;
+    } else if (renderedReq.title) {
+      params.title = renderedReq.title;
     }
 
     api
       .resolveCitation(params)
       .then((res) => {
         if (!cancelled) {
-          // Merge any pre-known card metadata if OpenAlex omitted it
-          if (!res.abstract && request.paper?.abstract) res.abstract = request.paper.abstract;
-          if (!res.authors?.length && request.paper?.authors?.length) res.authors = request.paper.authors;
-          if (!res.venue && request.paper?.venue) res.venue = request.paper.venue;
+          if (!res.abstract && renderedReq.paper?.abstract) res.abstract = renderedReq.paper.abstract;
+          if (!res.authors?.length && renderedReq.paper?.authors?.length) res.authors = renderedReq.paper.authors;
+          if (!res.venue && renderedReq.paper?.venue) res.venue = renderedReq.paper.venue;
           setMeta(res);
           if (!res.pdf_available) setShowAbstract(true);
         }
@@ -72,18 +90,18 @@ export const PaperPdfPreviewDrawer: React.FC<Props> = ({ request, onClose, onSav
     return () => {
       cancelled = true;
     };
-  }, [request]);
+  }, [renderedReq]);
 
   useEffect(() => {
-    if (!request) return;
+    if (!renderedReq) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [request, onClose]);
+  }, [renderedReq, onClose]);
 
-  if (!request) return null;
+  if (!renderedReq) return null;
 
   const handleSaveToGraph = async () => {
     if (!meta || saving) return;
@@ -114,33 +132,40 @@ export const PaperPdfPreviewDrawer: React.FC<Props> = ({ request, onClose, onSav
   const fullPdfSrc = meta?.pdf_preview_url ? api.withBase(meta.pdf_preview_url) : '';
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs" onClick={onClose}>
+    <div
+      className={`fixed inset-0 z-50 flex justify-end transition-opacity duration-150 ${
+        closing ? 'bg-black/0 pointer-events-none' : 'bg-black/55'
+      }`}
+      onClick={onClose}
+    >
       <div
-        className="w-full max-w-4xl h-full bg-[#10131c] border-l border-[#283148] flex flex-col shadow-2xl"
+        className={`w-full max-w-4xl h-full surface-drawer flex flex-col ${
+          closing ? 'animate-drawer-out' : 'animate-drawer-in'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="px-5 py-3.5 border-b border-[#202636] bg-[#131722] flex items-start justify-between gap-3 shrink-0">
+        <div className="px-5 py-3.5 border-b border-[#2b2f3a] bg-[#1d2027] flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#182642] border border-[#32518a] text-[#93c5fd]">
-                <FileText className="w-3 h-3" /> {request.kind === 'bib_key' ? `\\cite{${request.value}}` : request.value}
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#232b3d] border border-[#364970] text-[#93c5fd]">
+                <FileText className="w-3 h-3" /> {renderedReq.kind === 'bib_key' ? `\\cite{${renderedReq.value}}` : renderedReq.value}
               </span>
               {meta?.held && (
-                <span className="px-1.5 py-0.5 rounded bg-[#122b21] border border-[#1f563f] text-[#4ade80]">
+                <span className="px-1.5 py-0.5 rounded bg-[#173022] border border-[#2c7a4b] text-[#4ade80]">
                   Held in Graph
                 </span>
               )}
               {meta?.arxiv_id && (
-                <span className="px-1.5 py-0.5 rounded bg-[#1d2336] border border-[#323e5e] text-[#cbd5e1]">
+                <span className="px-1.5 py-0.5 rounded bg-[#23262f] border border-[#363a47] text-[#dcdce2]">
                   arXiv:{meta.arxiv_id}
                 </span>
               )}
-              {meta?.year > 0 && <span className="text-[#8b94a6]">{meta.year}</span>}
-              {meta?.venue && <span className="text-[#8b94a6] truncate max-w-xs">· {meta.venue}</span>}
+              {meta?.year > 0 && <span className="text-[#8e929e]">{meta.year}</span>}
+              {meta?.venue && <span className="text-[#8e929e] truncate max-w-xs">· {meta.venue}</span>}
             </div>
             <h2 className="text-[15.5px] font-semibold text-white leading-snug">
-              {loading ? 'Resolving paper & PDF…' : meta?.title || request.title || request.value}
+              {loading ? 'Resolving paper & PDF…' : meta?.title || renderedReq.title || renderedReq.value}
             </h2>
             {meta?.authors?.length > 0 && (
               <div className="text-[11.5px] text-[#9aa6be] truncate">

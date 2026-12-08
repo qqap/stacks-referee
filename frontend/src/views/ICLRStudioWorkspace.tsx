@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   FileCode2,
+  FileText,
   Plus,
   Save,
   ShieldAlert,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useAppOverlay } from '../components/AppOverlayContext';
 import {
   AnalysisRunState,
   LiveAnalysisProgress,
@@ -31,14 +33,17 @@ interface Props {
 }
 
 export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse }) => {
+  const { openPdfPreview, openInlineCitation, showToast } = useAppOverlay();
   const defaultDraftId =
     bootstrap.drafts.find((d) => d.title.toLowerCase().includes('state, memory'))?.id ||
     bootstrap.drafts[0]?.id ||
     1;
   const [draftId, setDraftId] = useState<number>(defaultDraftId);
+  const [pendingDraftId, setPendingDraftId] = useState<number | null>(null);
   const [ws, setWs] = useState<any | null>(null);
   const [tab, setTab] = useState<'citations_map' | 'manuscript' | 'claims' | 'blindspots' | 'reviewer'>('citations_map');
   const [mapRefreshToken, setMapRefreshToken] = useState(0);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Editable draft fields
   const [title, setTitle] = useState('');
@@ -76,11 +81,25 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
     setTitle(data.draft.title);
     setAbstract(data.draft.abstract);
     setSections(data.draft.sections);
+    setIsDirty(false);
+    setPendingDraftId(null);
   };
 
   useEffect(() => {
     load();
   }, [draftId]);
+
+  // Ctrl+S / Cmd+S keyboard shortcut for sovereign manuscript saving
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (ws && !saving) handleSaveDraft();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ws, saving, title, abstract, sections, draftId]);
 
   useEffect(() => {
     if (!citeSearch.trim()) {
@@ -103,8 +122,10 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
         reproducibility: updatedRepro ?? ws?.draft?.reproducibility,
       });
       setWs(res);
+      setIsDirty(false);
       setMapRefreshToken((t) => t + 1);
       setSaveToast('Saved & citations re-verified');
+      showToast({ message: 'Saved manuscript & recounted Citations Map', tone: 'success' });
       setTimeout(() => setSaveToast(''), 2200);
     } finally {
       setSaving(false);
@@ -233,8 +254,13 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
                 <select
                   value={draftId}
                   onChange={(e) => {
-                    setDraftId(Number(e.target.value));
-                    setActiveSecIdx(0);
+                    const nextId = Number(e.target.value);
+                    if (isDirty) {
+                      setPendingDraftId(nextId);
+                    } else {
+                      setDraftId(nextId);
+                      setActiveSecIdx(0);
+                    }
                   }}
                   className="bg-[#23262f] border border-[#363a47] rounded px-2 py-0.5 text-[11px] normal-case tracking-normal text-[#ededef] focus:outline-none focus:border-[#933bb5]"
                 >
@@ -245,6 +271,11 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
                   ))}
                 </select>
               )}
+              {isDirty && (
+                <span className="px-2 py-0.5 rounded-full bg-[#2b2215] border border-[#d99b38]/60 text-[10px] normal-case tracking-normal text-[#f3c36b] font-medium">
+                  Unsaved changes · Ctrl+S
+                </span>
+              )}
               <span className="text-[#c084fc] inline-flex items-center gap-1">
                 <Award className="w-3.5 h-3.5" /> {ws.draft.target_venue}
               </span>
@@ -253,9 +284,48 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
             </div>
             <input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setIsDirty(true);
+              }}
               className="w-full bg-transparent text-[19px] font-semibold text-[#f1f4f9] focus:outline-none border-b border-transparent focus:border-[#4f95ff]"
             />
+            {pendingDraftId !== null && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 px-3 py-1.5 rounded bg-[#272015] border border-[#6e5225] text-[11.5px] text-[#f5d38c]">
+                <span>You have unsaved edits on this manuscript.</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSaveDraft();
+                    setDraftId(pendingDraftId);
+                    setActiveSecIdx(0);
+                    setPendingDraftId(null);
+                  }}
+                  className="px-2 py-0.5 rounded bg-[#30b860] text-[#0b1910] font-semibold"
+                >
+                  Save &amp; switch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDirty(false);
+                    setDraftId(pendingDraftId);
+                    setActiveSecIdx(0);
+                    setPendingDraftId(null);
+                  }}
+                  className="px-2 py-0.5 rounded bg-[#362024] border border-[#73323d] text-[#fda4af]"
+                >
+                  Discard &amp; switch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingDraftId(null)}
+                  className="px-2 py-0.5 rounded bg-[#23262f] text-[#c8cad2]"
+                >
+                  Stay
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -263,9 +333,13 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
             <button
               onClick={() => handleSaveDraft()}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#182032] border border-[#2f4269] text-[#9ec2ff] hover:bg-[#202c45] text-[12px] font-medium"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-[12px] font-medium border transition-colors ${
+                isDirty
+                  ? 'bg-[#2e2036] border-[#933bb5] text-[#f3e6fa] hover:bg-[#3c2947]'
+                  : 'bg-[#23262f] border-[#363a47] text-[#dcdce2] hover:text-white'
+              }`}
             >
-              <Save className="w-3.5 h-3.5" /> {saving ? 'Saving…' : 'Save & Audit'}
+              <Save className="w-3.5 h-3.5" /> {saving ? 'Saving…' : 'Save & Audit manuscript'}
             </button>
             <button
               onClick={handleExport}
@@ -382,7 +456,10 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
               <textarea
                 rows={5}
                 value={abstract}
-                onChange={(e) => setAbstract(e.target.value)}
+                onChange={(e) => {
+                  setAbstract(e.target.value);
+                  setIsDirty(true);
+                }}
                 className="w-full bg-[#0c0f15] border border-[#222836] rounded p-2 text-[11px] text-[#cfd5e2] leading-relaxed"
               />
             </div>
@@ -407,6 +484,7 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
               onChange={(e) => {
                 const val = e.target.value;
                 setSections((prev) => prev.map((s, i) => (i === activeSecIdx ? { ...s, content: val } : s)));
+                setIsDirty(true);
               }}
               className="w-full bg-[#0b0d13] border border-[#252d3e] rounded-md p-3.5 font-mono text-[12px] text-[#e4e7ec] leading-relaxed focus:outline-none focus:border-[#4f95ff]"
             />
@@ -443,6 +521,7 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
                 <RichMarkdown
                   content={verifyBusy && verifyRun?.streamText ? verifyRun.streamText : verifyRes?.analysis_markdown || verifyRun?.streamText || ''}
                   compact
+                  onPreviewCitation={openInlineCitation}
                 />
               </div>
             )}
@@ -489,10 +568,19 @@ export const ICLRStudioWorkspace: React.FC<Props> = ({ bootstrap, onOpenUniverse
               </div>
               <div className="space-y-1">
                 {ws.citations.resolved.map((c: any) => (
-                  <div key={c.bib_key} className="bg-[#151923] border border-[#222836] rounded p-2 text-[11px]">
+                  <div key={c.bib_key} className="bg-[#1d2027] border border-[#2d313d] rounded p-2 text-[11px]">
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-mono text-[#7ab3ff]">{c.bib_key}</span>
-                      <span className="text-[10px] text-[#4ade80]">verified</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openPdfPreview({ kind: 'bib_key', value: c.bib_key, title: c.title })}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#232b3d] hover:bg-[#2d3a55] border border-[#364970] text-[10px] text-[#93c5fd] hover:text-white"
+                        >
+                          <FileText className="w-2.5 h-2.5" /> PDF
+                        </button>
+                        <span className="text-[10px] text-[#4ade80]">verified</span>
+                      </div>
                     </div>
                     <div className="text-[#cfd5e2] truncate mt-0.5">{c.title} ({c.year})</div>
                   </div>
